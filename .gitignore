@@ -1,0 +1,7 @@
+__pycache__/
+*.pyc
+.DS_Store
+decoded/
+.pytest_cache/
+build/
+screenshots/
