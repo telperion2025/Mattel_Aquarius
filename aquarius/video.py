@@ -77,10 +77,10 @@ def frame_cells(bus) -> list:
     screen = bus.screen_text()
     colour = bus.colour_ram()
     cells = []
-    for r in range(24):
+    for r in range(TEXT_ROWS):
         row = []
-        for c in range(40):
-            idx = r * 40 + c
+        for c in range(TEXT_COLS):
+            idx = r * TEXT_COLS + c
             row.append((screen[idx], colour[idx] if idx < len(colour) else 0))
         cells.append(row)
     return cells
@@ -96,21 +96,26 @@ def cell_background(colour: int) -> int:
     return colour & 0x0F
 
 
-def frame_bytes(bus) -> bytes:
-    """Flat framebuffer of the text layer, 40x24 cells x 8x8 pixels, 8bpp
-    greyscale (0 = black, 255 = white) per pixel, row-major, top row first.
+def frame_buffer(bus) -> bytes:
+    """Flat framebuffer of the current text layer, 40x24 cells x 8x8 pixels,
+    8bpp greyscale (0 = black, 255 = white) per pixel, row-major, top row first.
 
-    Stage 1 stub renderer: per cell, per pixel row y / column x, the pixel is
-    lit when the chargen glyph bit (7-x) of row y is set, inverted when the
-    cell code carries the inverse bit (0x80).  Unlit pixels are background
-    (black in the greyscale framebuffer).
+    Stage 2 real renderer (text mode): per cell, per pixel row y / column x, the
+    pixel is lit when the chargen glyph bit (7-x) of row y is set, inverted when
+    the cell code carries the inverse bit (0x80); the cell foreground comes from
+    the per-cell colour byte (high nibble = fg, low nibble = bg; nibble order
+    pinned by ROM behaviour in Phase 1, [TBD #2]).
+
+    Unlit pixels render black in the greyscale buffer; lit pixels render white
+    when the foreground nibble is non-zero.  Block graphics (char codes >= 0x80,
+    80x72 2x1 sub-cells) land with the real TMS9928A renderer in Stage 2
+    acceptance.
     """
     cells = frame_cells(bus)
     out = bytearray()
     width_px = TEXT_COLS * 8
     for r, row in enumerate(cells):
         for y in range(8):
-            base = (r * 8 + y) * width_px
             for c, (char, colour) in enumerate(row):
                 fg = cell_foreground(colour)
                 inv = bool(char & 0x80)
@@ -122,8 +127,14 @@ def frame_bytes(bus) -> bytes:
                     out.append(255 if (lit and fg) else 0)
     return bytes(out)
 
+
+def frame_bytes(bus) -> bytes:
+    """Flat greyscale framebuffer of the text layer (Stage 1/2 render)."""
+    return frame_buffer(bus)
+
+
 __all__ = [
     "VDP", "VRAM_SIZE", "NAME_TABLE_BASE", "NAME_BYTES", "COLOUR_NAMES",
     "COLOUR_RGB", "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "frame_cells",
-    "frame_bytes", "cell_foreground", "cell_background",
+    "frame_buffer", "frame_bytes", "cell_foreground", "cell_background",
 ]
