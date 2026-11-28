@@ -23,8 +23,9 @@ the real Microsoft BASIC (subset) ROM and reach the boot splash:
   - `$FE` serial printer out (D0) / CTS (read, D0) [C]
   - `$FF` write: software-lock XOR pattern; read: keyboard row data [C]
   - `$F0-$F7` Mini Expander: AY-3-8910 register ports [S]
-  - `$00-$07` TMS9928A VDP: write reg / read reg / VRAM write / VRAM read
-    [hand-off Stage 1: stub with raw VRAM + text-layer decode allowed] [S]
+  - `$00-$07` **removed 2026-11-29**: the hand-off brief wrongly described a
+    TMS9928A VDP on I/O ports; the real Aquarius has no VDP chip and no such
+    port block (video RAM is memory-mapped at $3000/$3400)
 - `aquarius/video.py` — `VDP` stub + 40x24 text-layer decode
   - VRAM 16K, name table at $0000 in text mode, 2 bytes per text entry
     (char + colour) [C]
@@ -35,7 +36,8 @@ the real Microsoft BASIC (subset) ROM and reach the boot splash:
   protocol values (`IN A,(C)` semantics: full scan mask $00, key-down = 1,
   idle = 0, Shift bit 4 / Control bit 5) [C]
 - `aquarius/machine.py` — `AquariusMachine` scheduler
-  - Z80A 4 MHz, PAL 50 Hz → 80000 T-states/frame [C]
+  - Z80A 3.5 MHz, NTSC 60 Hz → 58333 T-states/frame [C, corrected 2026-11-29
+    from an earlier 4 MHz/PAL assumption]
   - one maskable INT pulse/frame (IM1, vector $0038) [C/S]
   - vsync window $FD bit 0 (3.6 ms PAL) [C]
   - reset state per kernel boot vectors (PC=$0000, SP=$38A0, IM1) [C]

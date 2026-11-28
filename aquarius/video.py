@@ -1,10 +1,9 @@
-"""Mattel Aquarius video: TMS9928A VDP stub + 40x24 text-layer decode.
+"""Mattel Aquarius video: memory-mapped 40x24 text layer + renderer.
 
-Stage 1 (per docs/aquarius/handoff-flint.md): the VDP (TMS9928A) is not
-memory-mapped; it hangs off I/O ports ($00-$03 for write reg / read reg /
-VRAM write / VRAM read).  Stage 1 stubs the VDP with a raw VRAM dump plus a
-text-layer decode instead of a real renderer; the acceptance test reads the
-name table, not pixels.
+(Corrected 2026-11-29: an earlier draft of the hand-off brief wrongly claimed a
+TMS9928A VDP on I/O ports. The real Aquarius has no VDP chip at all: the
+character matrix is plain RAM at $3000 and the colour matrix at $3400. The
+fictitious VDP class and its port block were removed.)
 
 Text mode [C, design-spec §4 / FAQ]: 40x24 character matrix at $3000 (960
 bytes), colour matrix at $3400 (one colour byte per cell, high nibble =
@@ -15,10 +14,6 @@ Renderer contract (design-spec §4): the renderer produces a flat framebuffer
 (320x192 greyscale, 8bpp) that frontends only blit; per-cell dirty tracking
 for speed (deferred to Stage 2 when the real renderer lands).
 """
-
-VRAM_SIZE = 0x4000                 # TMS9928A-style 16K VRAM
-NAME_TABLE_BASE = 0x0000          # name table at VRAM offset 0 in text mode
-NAME_BYTES = 960 * 2               # 2 bytes per text name entry (char, colour)
 
 TEXT_COLS = 40                     # 40x24 text                              [C]
 TEXT_ROWS = 24
@@ -35,41 +30,6 @@ COLOUR_RGB = (
     (128, 128, 0), (128, 128, 128), (255, 140, 0), (255, 120, 180), (160, 160, 160),
     (139, 69, 19), (0, 128, 128), (0, 255, 0), (128, 0, 255), (0, 255, 255),
 )
-
-
-class VDP:
-    """Stubbed TMS9928A: VRAM + registers + text-layer decode."""
-
-    def __init__(self) -> None:
-        self.vram = bytearray(VRAM_SIZE)
-        self.reg = 0x00                # current VDP register value
-        self._vram_cursor = 0         # VRAM byte-address cursor for port ops
-        self.mode = 0x00               # 0 = text mode (default)
-
-    # ---- Registers (port $00 write / $01 read) ---------------------------
-    def write_reg(self, value: int) -> None:
-        self.reg = value & 0x3F
-        self.mode = self.reg & 0x07     # mode field (0 = text)
-
-    def read_reg(self) -> int:
-        return self.reg & 0x3F
-
-    # ---- VRAM (port $02 write / $03 read) -------------------------------
-    def write_vram(self, value: int) -> None:
-        addr = self._vram_cursor & (VRAM_SIZE - 1)
-        self.vram[addr] = value & 0xFF
-        self._vram_cursor = (addr + 1) & (VRAM_SIZE - 1)
-
-    def read_vram(self) -> int:
-        addr = self._vram_cursor & (VRAM_SIZE - 1)
-        v = self.vram[addr]
-        self._vram_cursor = (addr + 1) & (VRAM_SIZE - 1)
-        return v
-
-    # ---- Text layer --------------------------------------------------------
-    def text_cells(self, bus) -> list:
-        """The 40x24 text layer as a list of 24 rows of (char, colour) cells."""
-        return frame_cells(bus)
 
 
 def frame_cells(bus) -> list:
@@ -134,7 +94,7 @@ def frame_bytes(bus) -> bytes:
 
 
 __all__ = [
-    "VDP", "VRAM_SIZE", "NAME_TABLE_BASE", "NAME_BYTES", "COLOUR_NAMES",
+    "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "COLOUR_NAMES",
     "COLOUR_RGB", "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "frame_cells",
     "frame_buffer", "frame_bytes", "cell_foreground", "cell_background",
 ]

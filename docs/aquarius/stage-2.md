@@ -1,6 +1,11 @@
-# Stage 2 — Keyboard + real TMS9928A render
+# Stage 2 — Keyboard + real colour-aware text render
 
 **Status:** in progress — real (colour-aware) text renderer landed; keyboard
+
+(Note 2026-11-29: earlier drafts of this doc and the Stage 1 code described the
+renderer as a "TMS9928A render". That was an error from the hand-off brief:
+the Aquarius has no VDP chip; video RAM is memory-mapped. The fictional VDP
+port stub has been removed from the code; the renderer itself is unchanged.)
 scan protocol + host-key layer landed; typing acceptance pending the boot
 splash RETURN-key decode.
 

@@ -21,6 +21,8 @@ The scan protocol (from the ROM disassembly):
 Stage 1 implements the scan *acceptance* layer (scan values); the ROM's own
 debounce/keyword-decode chain stays in the ROM.
 """
+from typing import Optional
+
 
 KEY_COLS = 8
 KEY_ROWS = 6

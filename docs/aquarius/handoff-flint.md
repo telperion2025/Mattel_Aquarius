@@ -35,10 +35,10 @@ and sequences the work; the spec remains authoritative for hardware detail.
 - RAM: $2800-$3FFF base 4K (bank-selectable to $3000-$3FFF via the 6821 PIA
   later; keep it simple first). Cart slot at $A000-$BFFF (16K carts like
   nightstalker use $A000-$DFFF per spec — follow spec section on cart mapping).
-- The VDP (TMS9928A) is NOT memory-mapped; it hangs off I/O ports $00-$07
-  (write reg / read reg / VRAM write / VRAM read, per spec). Stage 1 may stub
-  the VDP with a raw VRAM dump + text-layer decode instead of a real renderer —
-  the acceptance test reads the name table, not pixels.
+- (Corrected 2026-11-29: an earlier draft of this section wrongly described a
+  TMS9928A VDP on I/O ports. The real Aquarius has NO VDP chip: the 40x24
+  character matrix is plain RAM at $3000 and the colour matrix at $3400,
+  memory-mapped. Render from the bus; no port block $00-$07 exists.)
 - The Aquarius keyboard is a 6821 PIA scan matrix on ports $40-$47 (spec table).
   Minimal key scan for Stage 1: return "no keys pressed" cleanly.
 - Acceptance: run 1M cycles, decode VDP text layer, assert the boot banner text.
@@ -58,6 +58,6 @@ and sequences the work; the spec remains authoritative for hardware detail.
   "simplify" the core.
 - The S2 BASIC ROM (`aq_s2.u2`) is an alternative boot; make the ROM set
   configurable but default to S1 (`aq.u2`).
-- VDP VRAM is 16K with quirks (name table at $0000 in text mode, per spec) —
-  implement the exact mode tables, don't invent them.
+- Timing: the Aquarius is an NTSC machine, Z80 at 3.5 MHz, 60 Hz field
+  (58333 T-states/frame). Don't assume PAL/50 Hz or 4 MHz.
 - If a test fails, fix the machine layer first; the core is presumed correct.
