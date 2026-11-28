@@ -16,7 +16,28 @@ diffing and ROM tracing; see docs/jupiter-ace/design-spec.md):
 import unittest
 
 from z80.core import Z80
-from ace.memory import AceBus
+
+
+class FlatBus:
+    """Minimal flat bus: 8K read-only ROM at $0000, RAM above, 16-bit space."""
+
+    def __init__(self, rom: bytes) -> None:
+        self.rom = bytes(rom)
+        self.ram = bytearray(0x10000)
+
+    def read(self, addr: int) -> int:
+        addr &= 0xFFFF
+        return self.rom[addr] if addr < len(self.rom) else self.ram[addr]
+
+    def write(self, addr: int, value: int) -> None:
+        addr &= 0xFFFF
+        self.ram[addr] = value & 0xFF
+
+    def port_in(self, port: int) -> int:
+        return 0xFF
+
+    def port_out(self, port: int, value: int) -> None:
+        pass
 
 F_C, F_N, F_PV, F_H, F_Z, F_S = 0x01, 0x02, 0x04, 0x10, 0x40, 0x80
 F3, F5 = 0x08, 0x20          # undocumented X/Y flag positions
@@ -26,7 +47,7 @@ def make_cpu(prog, ram=None):
     rom = bytearray(0x2000)
     for i, b in enumerate(prog):
         rom[i] = b
-    bus = AceBus(bytes(rom))
+    bus = FlatBus(bytes(rom))
     for a, v in (ram or {}).items():
         bus.write(a, v)
     cpu = Z80()

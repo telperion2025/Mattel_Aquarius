@@ -67,7 +67,6 @@ class AquariusBus:
         # Mini-Expander pack storage: up to 3 packs of _PACK_SIZE bytes.
         self._packs = [bytearray(_PACK_SIZE) for _ in range(3)]
         self.cart = bytes(cart) if cart is not None else None
-        self.vdp = None                         # aquarius.video.VDP, attached by machine
         self.ay = None                          # aquarius.ay38910.AY38910, Mini Expander
         self.vsync_level = 0                    # vertical sync (port $FD, bit 0)
         self.printer_cts = 1                    # clear-to-send (port $FE, read)

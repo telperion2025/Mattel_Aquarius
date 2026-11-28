@@ -13,8 +13,8 @@ emulator code.
 Module layout (mirrors docs/aquarius/design-spec.md):
 
     aquarius/cpu.py        thin binding to the shared Z80 campaign core
-    aquarius/memory.py     64K map, cart slot, software-lock XOR, VDP attach
-    aquarius/video.py      TMS9928A VDP stub + 40x24 text-layer decode
+    aquarius/memory.py     64K map, cart slot, software-lock XOR
+    aquarius/video.py      memory-mapped 40x24 text layer + renderer
     aquarius/ports.py      I/O port decode ($FC/$FD/$FE/$FF, $F0-$F7, $00-$07)
     aquarius/cassette.py   .WAV-out tone writer + edge-measuring loader
     aquarius/sound.py      1-bit speaker channel + AY-3-8910 mixer hook

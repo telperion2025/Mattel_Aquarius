@@ -21,9 +21,9 @@ Decoded files appear under `decoded/` and are MD5-verified against
 
 | File (decoded) | Size | MD5 | What it is |
 |---|---|---|---|
-| `aq.u2` | 8192 | 2ba1b5a5... | BASIC ROM, S1 variant (MAME `aquarius`) |
+| `aq.u2` | 8192 | dd606eb1... | BASIC ROM, S1 variant (MAME `aquarius`); per-file hash is of the MAME set's own ROM content (verified inside the authentic `aquarius.zip`, md5 924ee89b) |
 | `aq_s2.u2` | 8192 | c88469aa... | BASIC ROM, S2 variant (MAME; also distributed as `aquarius.rom` by the old AqEmu site) |
-| `aq2.u5` | 2048 | 2f720173... | Character-generator ROM (charset) |
+| `aq2.u5` | 2048 | a5e0b955... | Character-generator ROM (charset), from the same authentic MAME zip |
 | `aquarius-mame-bios.zip` | 15286 | 924ee89b... | Complete MAME `aquarius` BIOS set (the three ROMs above, torrentzipped); hash matches the RetroBIOS catalogue |
 | `nightstalker-1982-mattel.bin` | 16384 | aba7a0ae... | Night Stalker cartridge dump |
 | `tron-deadly-discs-1982-mattel.bin` | 16384 | 1ab15854... | TRON Deadly Discs cartridge dump |

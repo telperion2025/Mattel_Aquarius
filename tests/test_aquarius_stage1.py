@@ -1,4 +1,4 @@
-"""Stage 1 tests: Aquarius memory map, VDP text layer, boot acceptance.
+"""Stage 1 tests: Aquarius memory map, text layer, boot acceptance.
 
 Run:  python -m unittest discover -s tests -v
 Headless: no display, no audio; ROM comes from the decoded resource set
@@ -19,9 +19,8 @@ from aquarius.memory import (AquariusBus, CHARGEN_BASE, CHARGEN_SIZE, COLOUR_RAM
                              RAM_BASE, ROM_BASIC_SIZE, SCREEN_RAM, USER_RAM)
 from aquarius.machine import AquariusMachine, CLOCK_HZ, FRAME_HZ, T_STATES_PER_FRAME
 from aquarius.ports import (CASSETTE_OUT_PORT, KEYBOARD_PORT, MINI_EXPANDER_BASE,
-                             PRINTER_PORT, VDP_REG_READ_PORT, VDP_REG_WRITE_PORT,
-                             VDP_VRAM_READ_PORT, VDP_VRAM_WRITE_PORT, VSYNC_PORT)
-from aquarius.video import VDP, TEXT_COLS, TEXT_ROWS, frame_cells, frame_bytes
+                             PRINTER_PORT, VSYNC_PORT)
+from aquarius.video import TEXT_COLS, TEXT_ROWS, frame_cells, frame_bytes
 from aquarius import keyboard as aq_keyboard
 
 
@@ -62,7 +61,7 @@ class TestMemoryMap(unittest.TestCase):
         self.assertEqual(bus.read(0xD000), 0xFF)
 
 
-class TestVDPTextLayer(unittest.TestCase):
+class TestTextLayer(unittest.TestCase):
     def test_frame_cells_shape(self):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
         cells = frame_cells(bus)
@@ -74,14 +73,6 @@ class TestVDPTextLayer(unittest.TestCase):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
         fb = frame_bytes(bus)
         self.assertEqual(len(fb), TEXT_COLS * TEXT_ROWS * 8 * 8)
-
-    def test_vdp_reg_and_vram(self):
-        vdp = VDP()
-        vdp.write_reg(0x00)
-        self.assertEqual(vdp.read_reg(), 0)
-        vdp.write_vram(0x41)
-        vdp._vram_cursor = 0
-        self.assertEqual(vdp.read_vram(), 0x41)
 
     def test_text_after_bus_write(self):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
@@ -99,16 +90,14 @@ class TestPorts(unittest.TestCase):
         self.assertEqual(KEYBOARD_PORT, 0xFF)
         self.assertEqual(MINI_EXPANDER_BASE, 0xF0)
 
-    def test_vdp_ports_decode(self):
+    def test_undecoded_ports_open_bus(self):
         from aquarius.memory import AquariusBus
         from aquarius.ports import decode_port_in, decode_port_out
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
-        bus.vdp = VDP()
-        decode_port_out(bus, VDP_REG_WRITE_PORT, 0x00)
-        self.assertEqual(decode_port_in(bus, VDP_REG_READ_PORT), 0)
-        decode_port_out(bus, VDP_VRAM_WRITE_PORT, 0x42)
-        bus.vdp._vram_cursor = 0
-        self.assertEqual(decode_port_in(bus, VDP_VRAM_READ_PORT), 0x42)
+        # Ports $00-$03 are not decoded on a real Aquarius (no VDP chip).
+        for port in (0x00, 0x01, 0x02, 0x03):
+            decode_port_out(bus, port, 0x42)
+            self.assertEqual(decode_port_in(bus, port), 0xFF)
 
     def test_keyboard_port_mask(self):
         from aquarius.ports import is_keyboard_port

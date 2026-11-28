@@ -4,34 +4,36 @@ Ties the shared Z80 core to the Aquarius bus with a T-state scheduler.
 
 Hardware constants [C / TBD]:
 
-    * Z80A at 4 MHz (FAQ confirms 4 MHz; design-spec TBD #5 tracks the
-      3.5 MHz minority reading)                       [C]
-    * PAL field rate 50 Hz (vsync 3.6 ms; NTSC 2.8 ms is the TBD sibling)  [C]
-    * frame = 4 MHz / 50 Hz = 80000 T-states
+    * Z80A at 3.5 MHz (NTSC machine; MAME's aquarius driver and the
+      ArcadeDB machine page both state 3.5 MHz)      [C, corrected 2026-11-29
+      from an earlier 4 MHz assumption]
+    * NTSC field rate 60 Hz (the Aquarius is a US/NTSC machine; vsync
+      window ~2.8 ms)                               [C, corrected 2026-11-29
+      from an earlier PAL/50 Hz assumption]
+    * frame = 3.5 MHz / 60 Hz = 58333 T-states
 
 Stage 1 behaviour: one maskable video interrupt pulse per frame (IM1, vector
 $0038), the pattern the Ace machine adopted after its ROM was verified; the
 Aquarius BASIC boot still has to prove whether its ROM depends on INT
 (the scheduler exposes the switch for that test).
 
-Acceptance (hand-off Stage 1): run 1M cycles, decode the VDP text layer,
+Acceptance (hand-off Stage 1): run 1M cycles, decode the text layer,
 assert the boot banner text.
 """
 
 from aquarius.memory import AquariusBus
-from aquarius.video import VDP
 from aquarius.cpu import AquariusCPU
 
-CLOCK_HZ = 4_000_000             # Z80A clock [C]
-FRAME_HZ = 50                    # PAL field rate [C]
-T_STATES_PER_FRAME = CLOCK_HZ // FRAME_HZ   # 80000
-# Video frame structure [C: design-spec §4]: PAL frame = 312 lines, display
-# on first 192, vertical sync after line 248; vsync window 3.6 ms = 14400 T.
-FRAME_LINES = 312                # PAL lines per frame (stub; cosmetic) [TBD]
+CLOCK_HZ = 3_500_000             # Z80A clock, NTSC machine [C]
+FRAME_HZ = 60                    # NTSC field rate [C]
+T_STATES_PER_FRAME = round(CLOCK_HZ / FRAME_HZ)   # 58333
+# Video frame structure [C: design-spec §4]: NTSC frame = 262 lines, display
+# on first 192, vertical sync after line ~224; vsync window ~2.8 ms = 9800 T.
+FRAME_LINES = 262                # NTSC lines per frame (stub; cosmetic) [TBD]
 DISPLAY_LINES = 192              # visible display lines (stub)           [TBD]
-VSYNC_LINE = 248                 # vertical sync generated after this line [C]
-VSYNC_T = round(CLOCK_HZ * 3.6e-3)   # 14400 T per vsync window (PAL)
-LINE_T = T_STATES_PER_FRAME / FRAME_LINES   # ~256.4 T per line
+VSYNC_LINE = 224                 # vertical sync generated after this line [S]
+VSYNC_T = round(CLOCK_HZ * 2.8e-3)   # 9800 T per vsync window (NTSC)
+LINE_T = T_STATES_PER_FRAME / FRAME_LINES   # ~222.6 T per line
 
 
 class AquariusMachine:
@@ -41,7 +43,6 @@ class AquariusMachine:
                  cart: bytes = None, rom_variant: str = "s1") -> None:
         self.bus = AquariusBus(rom_basic, chargen, ram_pack_kb=ram_pack_kb,
                                 cart=cart)
-        self.bus.vdp = VDP()
         self.cpu = AquariusCPU(self.bus)
         self.rom_variant = rom_variant        # "s1" (default) or "s2"
         self.total_tstates = 0

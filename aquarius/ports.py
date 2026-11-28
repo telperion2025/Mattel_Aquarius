@@ -8,23 +8,17 @@ Port map (docs/aquarius/design-spec.md §2, I/O port map [C]):
     0xFF  software lock XOR pattern (D0-D7, write-only)
     0xFF  keyboard row data (D0-D5, read)      -- IN A,(C) scan matrix
     $F0-$F7  Mini Expander: AY-3-8910 + 2 joysticks  [S]
-    $00-$03  TMS9928A-style VDP: write reg / read reg / VRAM write / VRAM read
-            [hand-off-flint.md Stage 1: "The VDP (TMS9928A) is NOT
-            memory-mapped; it hangs off I/O ports $00-$07 ... Stage 1 may
-            stub the VDP with a raw VRAM dump + text-layer decode"]
+
+(Corrected 2026-11-29: an earlier draft of the hand-off brief wrongly described
+a TMS9928A on I/O ports $00-$07. The real Aquarius has no such VDP: video RAM
+is memory-mapped at $3000/$3400 and no port block $00-$07 exists. The
+fictitious VDP port decode was removed.)
 
 The Z80 core issues I/O through `bus.port_in` / `bus.port_out`; the decode
 policy lives here and nowhere else.
 """
 
 from typing import Optional
-
-# VDP (TMS9928A-style) ports -------------------------------------------------
-VDP_REG_WRITE_PORT = 0x00
-VDP_REG_READ_PORT = 0x01
-VDP_VRAM_WRITE_PORT = 0x02
-VDP_VRAM_READ_PORT = 0x03
-VDP_PORT_SPAN = 0x08
 
 # Storage / cassette / printer / keyboard / lock ports ------------------------
 CASSETTE_OUT_PORT = 0xFC
@@ -51,10 +45,6 @@ def decode_port_in(bus, port: int) -> int:
     port &= 0xFFFF
     if is_keyboard_port(port):
         return bus.keyboard.scan_value((port >> 8) & 0xFF)
-    if port == VDP_REG_READ_PORT:
-        return bus.vdp.read_reg() if bus.vdp is not None else 0
-    if port == VDP_VRAM_READ_PORT:
-        return bus.vdp.read_vram() if bus.vdp is not None else 0xFF
     if port == CASSETTE_OUT_PORT:
         # Read = cassette input (EAR); the speaker shares the port for OUT.
         return bus.tape_level & 1
@@ -74,14 +64,6 @@ def decode_port_out(bus, port: int, value: int) -> None:
     """OUT (C),n decode."""
     port &= 0xFFFF
     value &= 0xFF
-    if port == VDP_REG_WRITE_PORT:
-        if bus.vdp is not None:
-            bus.vdp.write_reg(value)
-        return
-    if port == VDP_VRAM_WRITE_PORT:
-        if bus.vdp is not None:
-            bus.vdp.write_vram(value)
-        return
     if port == CASSETTE_OUT_PORT:
         # Cassette/speaker output (D0); fire the audio/cassette sinks.
         bus.speaker_level = value & 1
@@ -110,8 +92,7 @@ def decode_port_out(bus, port: int, value: int) -> None:
 
 
 __all__ = [
-    "VDP_REG_WRITE_PORT", "VDP_REG_READ_PORT", "VDP_VRAM_WRITE_PORT",
-    "VDP_VRAM_READ_PORT", "VDP_PORT_SPAN", "CASSETTE_OUT_PORT", "VSYNC_PORT",
+    "CASSETTE_OUT_PORT", "VSYNC_PORT",
     "PRINTER_PORT", "KEYBOARD_PORT", "LOCK_OUT_PORT", "MINI_EXPANDER_BASE",
     "MINI_EXPANDER_SPAN", "AY_REG_BASE", "KEYBOARD_COLUMN_MASKS",
     "is_keyboard_port", "decode_port_in", "decode_port_out",
