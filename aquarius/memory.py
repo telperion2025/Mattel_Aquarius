@@ -1,0 +1,229 @@
+"""Mattel Aquarius memory controller (Stage 1).
+
+Implements the Stage 1 memory map per docs/aquarius/design-spec.md §2 and
+docs/aquarius/handoff-flint.md Stage 1:
+
+    $0000-$1FFF  8 KB Microsoft BASIC (subset), S1 variant (default) / S2
+                 (`aq_s2.u2`) via the `rom_variant` switch     [C]
+    $2000-$27FF  2 KB character generator ROM (charset)          [C]
+    $3000-$3FFF  4 KB RAM bank (screen + colour + system + user)
+                 screen $3000 (40x24 char matrix), colour $3400
+                 (per-cell colour byte), system $3800, user $3900+   [C]
+    $4000-$BFFF  16/32/48 KB Mini-Expander RAM packs            [C]
+    $C000-$FFFF  16 KB cartridge slot (software-locked)        [C]
+
+Bus interface: the shared Z80 core drives everything through four methods,
+so no Z80 knowledge lives here.  Personality lives here and nowhere else.
+"""
+
+from typing import Optional
+
+from aquarius import ports as _ports
+
+ROM_BASIC_SIZE = 0x2000        # 8 KB Microsoft BASIC (subset)          [C]
+CHARGEN_SIZE = 0x800           # 2 KB character generator ROM          [C]
+CHARGEN_BASE = 0x2000
+ROM_END = 0x2FFF               # end of the BASIC+charset ROM region   [C]
+RAM_BASE = 0x3000              # 4 KB stock RAM base                  [C]
+RAM_SIZE = 0x1000              # 4 KB stock RAM (screen+colour+sys+usr)
+SCREEN_RAM = 0x3000            # character matrix, 40x24 = 960 bytes  [C]
+COLOUR_RAM = 0x3400            # per-cell colour byte                 [C]
+SYSTEM_RAM = 0x3800            # BASIC/system variables, 256 B       [C]
+USER_RAM = 0x3900              # user RAM upward                      [C]
+CART_BASE = 0xC000             # 16 KB cartridge slot                 [C]
+EXP_BASE = 0x4000              # Mini Expander RAM packs             [C]
+
+TEXT_COLS = 40                 # 40x24 text                              [C]
+TEXT_ROWS = 24
+TEXT_BYTES = TEXT_COLS * TEXT_ROWS   # 960 bytes of character matrix
+
+_OPEN_BUS = 0xFF
+_PACK_SIZE = 0x400             # one Mini-Expander RAM pack (KB)      [C]
+
+
+class AquariusBus:
+    """Bus/memory controller for the Mattel Aquarius.
+
+    `rom_basic` is the user-supplied 8 KB BASIC ROM image; `chargen` the
+    2 KB character generator ROM.  `ram_pack_kb` selects the Mini Expander
+    RAM pack (0 = stock 4 KB, 16/32/48 = packs).  The cartridge slot holds a
+    user-supplied 16 KB game ROM (`cart`), if any.
+    """
+
+    def __init__(self, rom_basic: bytes, chargen: bytes,
+                 ram_pack_kb: int = 0, cart: Optional[bytes] = None) -> None:
+        if len(rom_basic) != ROM_BASIC_SIZE:
+            raise ValueError(
+                f"ROM image must be exactly {ROM_BASIC_SIZE} bytes, got {len(rom_basic)}")
+        if len(chargen) != CHARGEN_SIZE:
+            raise ValueError(
+                f"charset image must be exactly {CHARGEN_SIZE} bytes, got {len(chargen)}")
+        if ram_pack_kb not in (0, 16, 32, 48):
+            raise ValueError("ram_pack_kb must be one of 0, 16, 32, 48")
+        self.rom_basic = bytes(rom_basic)
+        self.chargen = bytes(chargen)
+        self.ram_pack_kb = ram_pack_kb
+        self.ram = bytearray(RAM_SIZE)          # $3000-$3FFF, 4 KB stock
+        # Mini-Expander pack storage: up to 3 packs of _PACK_SIZE bytes.
+        self._packs = [bytearray(_PACK_SIZE) for _ in range(3)]
+        self.cart = bytes(cart) if cart is not None else None
+        self.vdp = None                         # aquarius.video.VDP, attached by machine
+        self.ay = None                          # aquarius.ay38910.AY38910, Mini Expander
+        self.vsync_level = 0                    # vertical sync (port $FD, bit 0)
+        self.printer_cts = 1                    # clear-to-send (port $FE, read)
+        # ---- Audio / tape / printer sinks --------------------------------
+        self.tape_level = 0                     # cassette/EAR level (port $FC)
+        self.speaker_level = 0                 # 1-bit speaker out
+        self.speaker_sink = None               # callable(bus) -> None
+        self.cassette_sink = None              # callable(bus, level) -> None
+        self.printer_sink = None               # callable(bus, value) -> None
+        self.audio_sink = None                 # callable(bus, port, value) -> None
+        # ---- Software lock ($FF write-only XOR pattern) -------------------
+        self.software_lock = 0x00
+        # ---- Tape input (EAR) playback queue --------------------------------
+        self._tape_in: list = []               # [(duration_T, level), ...]
+        self._tape_in_i = 0
+        self._tape_in_left = 0
+        self.ear_level = 1                     # cassette input polarity
+        # ---- Keyboard (delegated to aquarius.keyboard) -------------------
+        from aquarius.keyboard import KeyboardMatrix
+        self.keyboard = KeyboardMatrix()
+
+    # ---- Tape input ---------------------------------------------------------
+    def set_tape_input(self, pulses) -> None:
+        """Queue (duration_T, level) pulses as the tape-input (EAR) signal."""
+        self._tape_in = [(int(d), int(lv) & 1) for d, lv in pulses]
+        self._tape_in_i = 0
+        self._tape_in_left = 0
+        if self._tape_in:
+            self._tape_in_left = self._tape_in[0][0]
+            self.ear_level = self._tape_in[0][1]
+
+    def tick(self, dt: int) -> None:
+        """Advance tape-input playback by ``dt`` T-states."""
+        pulses = self._tape_in
+        while True:
+            if self._tape_in_i >= len(pulses):
+                return
+            if self._tape_in_left == 0:
+                d, lv = pulses[self._tape_in_i]
+                if d <= 0:
+                    self._tape_in_i += 1
+                    continue
+                self._tape_in_left = d
+                self.ear_level = lv
+            if dt <= 0:
+                return
+            take = min(dt, self._tape_in_left)
+            self._tape_in_left -= take
+            dt -= take
+            if self._tape_in_left == 0:
+                self._tape_in_i += 1
+
+    # ---- Memory ----------------------------------------------------------
+    def read(self, addr: int) -> int:
+        addr &= 0xFFFF
+        if 0x0000 <= addr < 0x2000:                       # BASIC ROM
+            return self.rom_basic[addr]
+        if 0x2000 <= addr < CHARGEN_BASE + CHARGEN_SIZE:  # character generator
+            return self.chargen[addr - CHARGEN_BASE]
+        if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
+            return self.ram[addr - RAM_BASE]
+        if EXP_BASE <= addr < CART_BASE:                 # Mini Expander packs
+            return self._exp_read(addr)
+        if CART_BASE <= addr < 0x10000:                  # cartridge slot
+            return self._cart_read(addr)
+        return _OPEN_BUS                                      # unmapped: open bus
+
+    def write(self, addr: int, value: int) -> None:
+        addr &= 0xFFFF
+        value &= 0xFF
+        if 0x0000 <= addr < 0x2000:                       # BASIC ROM: read-only
+            return
+        if 0x2000 <= addr < CHARGEN_BASE + CHARGEN_SIZE:  # chargen: read-only
+            return
+        if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
+            self.ram[addr - RAM_BASE] = value
+            return
+        if EXP_BASE <= addr < CART_BASE:                 # Mini Expander packs
+            self._exp_write(addr, value)
+            return
+        if CART_BASE <= addr < 0x10000:                  # cartridge slot
+            self._cart_write(addr, value)
+            return
+        # unmapped / open-bus gaps: writes discarded
+
+    # ---- Expansion RAM (Mini Expander packs at $4000+) -------------------
+    def _exp_read(self, addr: int) -> int:
+        if self.ram_pack_kb == 0:
+            return _OPEN_BUS
+        off = addr - EXP_BASE
+        if not (0 <= off < self.ram_pack_kb * _PACK_SIZE):
+            return _OPEN_BUS
+        idx = off // _PACK_SIZE
+        if idx >= len(self._packs):
+            return _OPEN_BUS
+        o = off % _PACK_SIZE
+        return self._packs[idx][o]
+
+    def _exp_write(self, addr: int, value: int) -> None:
+        if self.ram_pack_kb == 0:
+            return
+        off = addr - EXP_BASE
+        if not (0 <= off < self.ram_pack_kb * _PACK_SIZE):
+            return
+        idx = off // _PACK_SIZE
+        if idx >= len(self._packs):
+            return
+        self._packs[idx][off % _PACK_SIZE] = value
+
+    # ---- Cartridge bus path (software lock) ----------------------------
+    def _cart_read(self, addr: int) -> int:
+        if self.cart is None:
+            return _OPEN_BUS
+        off = addr - CART_BASE
+        if not (0 <= off < len(self.cart)):
+            return _OPEN_BUS
+        data = self.cart[off]
+        if self.software_lock:
+            data ^= self.software_lock       # XOR pattern on the external bus
+        return data
+
+    def _cart_write(self, addr: int, value: int) -> None:
+        if self.cart is None:
+            return
+        off = addr - CART_BASE
+        if 0 <= off < len(self.cart):
+            self.cart = self.cart[:off] + bytes([value & 0xFF]) + self.cart[off + 1:]
+
+    # ---- Convenience views ------------------------------------------------
+    def screen_text(self) -> bytes:
+        """The 40x24 character matrix (960 bytes) at $3000."""
+        return bytes(self.ram[0:TEXT_BYTES])
+
+    def colour_ram(self) -> bytes:
+        """The per-cell colour byte matrix at $3400 (1024 bytes)."""
+        return bytes(self.ram[0x400:0x400 + 1024])
+
+    def user_ram(self) -> bytearray:
+        """The user area at $3900 upward (system variables end at $38FF)."""
+        return bytearray(self.ram[0x900:0x900 + 0x100])
+
+    def glyph(self, charcode: int) -> bytes:
+        """8 glyph rows of character `charcode` (7-bit) from the chargen ROM."""
+        idx = (charcode & 0x7F) * 8
+        return bytes(self.chargen[idx:idx + 8])
+
+    # ---- Z80 Bus interface -----------------------------------------------
+    def port_in(self, port: int) -> int:
+        return _ports.decode_port_in(self, port)
+
+    def port_out(self, port: int, value: int) -> None:
+        return _ports.decode_port_out(self, port, value)
+
+
+__all__ = [
+    "AquariusBus", "ROM_BASIC_SIZE", "CHARGEN_SIZE", "CHARGEN_BASE", "ROM_END",
+    "RAM_BASE", "RAM_SIZE", "SCREEN_RAM", "COLOUR_RAM", "SYSTEM_RAM", "USER_RAM",
+    "CART_BASE", "EXP_BASE", "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "_OPEN_BUS",
+]
