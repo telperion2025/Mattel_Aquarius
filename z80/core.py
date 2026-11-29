@@ -22,10 +22,10 @@ Everything the real Z80 presents to the bus is here:
         - DDCB/FDCB: the (IX+d) result is also written into the "destination
           register" of the opcode, including the undocumented duplicated
           forms (e.g. SET 0,(IX+d),B writes B as well);
-    * interrupt handling: maskable INT with the IM1/IM2 paths (IM 0 is
-      accepted but executed as IM1, which is enough for the Aquarius),
-      NMI with RETN semantics (iff2 restore), and EI's delayed effect: an
-      interrupt is only recognised *after* the instruction following EI.
+    * interrupt handling: maskable INT in IM0 (RST/EI/NOP vectors; generic
+      vectors fall back to the IM1 vector), IM1 and IM2, NMI with RETN
+      semantics (iff2 restore), and EI's delayed effect: an interrupt is
+      only recognised *after* the instruction following EI.
 
 Timing model
 -------------
@@ -109,6 +109,7 @@ class Z80:
         self.pc = 0x0000           # program counter
         self.i = 0                 # interrupt vector base (IM2)
         self.r = 0                # DRAM refresh counter (7 bits counted, bit 7 copied on read)
+        self.wz = 0               # internal WZ/memptr (undocumented flags, BIT (HL))
         self.iff1 = False         # interrupt flip-flops; iff1 gates INT,
         self.iff2 = False         # iff2 is the NMI save copy
         self.im = 0               # interrupt mode 0, 1 or 2
@@ -192,7 +193,9 @@ class Z80:
             return base  # e.g. raw IX/IY already used as address
         d = self._fetch8()
         self._disp_used = True  # step() adds +8 T for this
-        return (base + (d - 256 if d & 0x80 else d)) & 0xFFFF
+        addr = (base + (d - 256 if d & 0x80 else d)) & 0xFFFF
+        self.wz = addr          # DD/FD (IX/IY+d) sets WZ to the address
+        return addr
 
     def get_r8(self, idx: int, prefix: int = 0, hl_addr: Optional[int] = None) -> int:
         if idx == 7:
@@ -425,6 +428,7 @@ class Z80:
     # behaviour that ZEXALL checks: bits 5/3 of the high result byte).
 
     def _add16(self, a: int, b: int, cin: int, subtract: bool) -> int:
+        self.wz = (a + 1) & 0xFFFF
         if subtract:
             r = a - b - cin
             carry = r < 0
@@ -596,10 +600,14 @@ class Z80:
                 c._set_rr(rp, c._fetch16(), c._pfx)
             op(0x01 + rp * 0x10, 10, _ld_rp)
         # LD (BC),A / LD (DE),A and reverses
-        def _st_bc(c): c.bus.write(c.get_bc(), c.a)
-        def _st_de(c): c.bus.write(c.get_de(), c.a)
-        def _ld_bc(c): c.a = c.bus.read(c.get_bc())
-        def _ld_de(c): c.a = c.bus.read(c.get_de())
+        def _st_bc(c): c.bus.write(c.get_bc(), c.a); c.wz = (c.get_bc() + 1) & 0xFFFF
+        def _st_de(c): c.bus.write(c.get_de(), c.a); c.wz = (c.get_de() + 1) & 0xFFFF
+        def _ld_bc(c):
+            c.a = c.bus.read(c.get_bc())
+            c.wz = (c.get_bc() + 1) & 0xFFFF
+        def _ld_de(c):
+            c.a = c.bus.read(c.get_de())
+            c.wz = (c.get_de() + 1) & 0xFFFF
         op(0x02, 7, _st_bc); op(0x0A, 7, _ld_bc)
         op(0x12, 7, _st_de); op(0x1A, 7, _ld_de)
         # INC/DEC rp
@@ -617,14 +625,22 @@ class Z80:
             a = c._fetch16()
             c.bus.write(a, v & 0xFF)
             c.bus.write((a + 1) & 0xFFFF, v >> 8)
+            c.wz = (a + 1) & 0xFFFF
         op(0x22, 16, _st_nn_hl)
         def _ld_hl_mnn(c):
             a = c._fetch16()
             v = c.bus.read(a) | (c.bus.read((a + 1) & 0xFFFF) << 8)
             c._set_rr(2, v, c._pfx)
+            c.wz = (a + 1) & 0xFFFF
         op(0x2A, 16, _ld_hl_mnn)
-        def _st_nn_a(c): c.bus.write(c._fetch16(), c.a)
-        def _ld_a_mnn(c): c.a = c.bus.read(c._fetch16())
+        def _st_nn_a(c):
+            a = c._fetch16()
+            c.bus.write(a, c.a)
+            c.wz = (a + 1) & 0xFFFF
+        def _ld_a_mnn(c):
+            a = c._fetch16()
+            c.a = c.bus.read(a)
+            c.wz = (a + 1) & 0xFFFF
         op(0x32, 13, _st_nn_a); op(0x3A, 13, _ld_a_mnn)
         # ADD HL,rp (flags: only C and H are written, N is CLEARED;
         # S/Z/PV preserved - and X/Y from the high byte of the result)
@@ -642,6 +658,7 @@ class Z80:
                 f |= (((r >> 8) & 0xFF) & 0x28)
                 c.f = f
                 c._set_rr(2, r & 0xFFFF, c._pfx)
+                c.wz = (a + 1) & 0xFFFF
             op(0x09 + src * 0x10, 11, _add_hl)
         # rotates of A (no SZ flags!)
         def _rlca(c):
@@ -686,6 +703,7 @@ class Z80:
             d = c._fetch8()
             off = d - 256 if d & 0x80 else d
             c.pc = (c.pc + off) & 0xFFFF
+            c.wz = c.pc
         op(0x18, 12, _jr)
         # LD r,n  (0x06 + 8r) / INC r (0x04 + 8r) / DEC r (0x05 + 8r)
         for r in range(8):
@@ -719,23 +737,21 @@ class Z80:
             op(0x05 + r * 8, 11 if r == 6 else 4, _dec_r)   # DEC (HL) = 11
         for cc in range(4):
             def _jrcc(c, cc=cc):
+                d = c._fetch8()
+                off = d - 256 if d & 0x80 else d
                 if c._cond(cc):
-                    d = c._fetch8()
-                    off = d - 256 if d & 0x80 else d
                     c.pc = (c.pc + off) & 0xFFFF
                     c._last_ts_extra = 5   # 12 T taken vs 7 not
-                else:
-                    c._fetch8()
+                c.wz = c.pc
             op(0x20 + cc * 8, 7, _jrcc)
         def _djnz(c):
             c.b = (c.b - 1) & 0xFF
+            d = c._fetch8()
+            off = d - 256 if d & 0x80 else d
             if c.b:
-                d = c._fetch8()
-                off = d - 256 if d & 0x80 else d
                 c.pc = (c.pc + off) & 0xFFFF
                 c._last_ts_extra = 5
-            else:
-                c._fetch8()
+            c.wz = c.pc
         op(0x10, 8, _djnz)
 
         # ---------------- 0x40-0x7F: LD r,r' -------------------------------
@@ -791,6 +807,7 @@ class Z80:
             def _retcc(c, cc=cc):
                 if c._cond(cc):
                     c.pc = c._pop()
+                    c.wz = c.pc
                     c._last_ts_extra = 6      # 11 T taken vs 5 not
             op(0xC0 + cc * 8, 5, _retcc)
         # POP RP2
@@ -808,8 +825,10 @@ class Z80:
                 a = c._fetch16()
                 if c._cond(cc):
                     c.pc = a
+                c.wz = a
             def _callcc(c, cc=cc):
                 a = c._fetch16()
+                c.wz = a
                 if c._cond(cc):
                     c._push(c.pc)
                     c.pc = a
@@ -832,9 +851,12 @@ class Z80:
             def _rst(c, t=t):
                 c._push(c.pc)
                 c.pc = t * 8
+                c.wz = c.pc
             op(0xC7 + t * 8, 11, _rst)
         # RET / EXX / JP (HL) / EX (SP),HL / EX DE,HL / DI / EI / LD SP,HL
-        def _ret(c): c.pc = c._pop()
+        def _ret(c):
+            c.pc = c._pop()
+            c.wz = c.pc
         op(0xC9, 10, _ret)
         def _exx_real(c):
             (c.b, c.c, c.d, c.e, c.h, c.l), (c.b_, c.c_, c.d_, c.e_, c.h_, c.l_) = \
@@ -850,6 +872,7 @@ class Z80:
             c.bus.write(sp, cur & 0xFF)
             c.bus.write((sp + 1) & 0xFFFF, cur >> 8)
             c._set_rr(2, v, c._pfx)
+            c.wz = v
         op(0xE3, 19, _ex_sp_hl)
         def _ex_de_hl(c):
             # EX DE,HL.  The DD/FD prefix before 0xEB has no effect on real
@@ -877,9 +900,14 @@ class Z80:
             a = c._fetch16()
             c._push(c.pc)
             c.pc = a
+            c.wz = a
         op(0xCD, 17, _call)
         # JP nn
-        op(0xC3, 10, lambda c: setattr(c, "pc", c._fetch16()))
+        def _jp(c):
+            a = c._fetch16()
+            c.pc = a
+            c.wz = a
+        op(0xC3, 10, _jp)
 
         # ---------------- CB block -----------------------------------------
         # Layout: op = (grp << 6) | (y << 3) | z
@@ -911,7 +939,7 @@ class Z80:
                     c.f = f
                     out = r
                 elif grp == 1:
-                    c._bit(v, y, yx=((addr >> 8) & 0xFF) if z == 6 else None)
+                    c._bit(v, y, yx=((c.wz >> 8) & 0xFF) if z == 6 else None)
                     out = None          # BIT never writes
                 elif grp == 2:
                     out = v & ~(1 << y)
@@ -944,9 +972,11 @@ class Z80:
                 v = c._get_rr(rr, 0)
                 c.bus.write(a, v & 0xFF)
                 c.bus.write((a + 1) & 0xFFFF, v >> 8)
+                c.wz = (a + 1) & 0xFFFF
             def _ld_rr_mnn(c, rr=rr):
                 a = c._fetch16()
                 c._set_rr(rr, c.bus.read(a) | (c.bus.read((a + 1) & 0xFFFF) << 8), 0)
+                c.wz = (a + 1) & 0xFFFF
             ed[0x43 + rr * 0x10] = (_ld_mnn_rr, 20)
             ed[0x4B + rr * 0x10] = (_ld_rr_mnn, 20)
         # NEG = 0 - A; flags as SUB 0,A
@@ -959,6 +989,7 @@ class Z80:
         def _retn(c):
             c.iff1 = c.iff2
             c.pc = c._pop()
+            c.wz = c.pc
         ed[0x45] = (_retn, 14)   # RETN
         ed[0x4D] = (_retn, 14)   # RETI (same core behaviour)
         # IM 0/1/2.  Real opcode placement:
@@ -985,6 +1016,7 @@ class Z80:
             v = c.bus.read(addr)
             c.bus.write(addr, ((v >> 4) | (c.a << 4)) & 0xFF)
             c.a = (c.a & 0xF0) | (v & 0x0F)
+            c.wz = (addr + 1) & 0xFFFF
             c.f = (c.f & F_C) | c._szxy(c.a) | \
                 (F_PV if c._parity8[c.a] else 0)
         def _rld(c):
@@ -992,6 +1024,7 @@ class Z80:
             v = c.bus.read(addr)
             c.bus.write(addr, ((v << 4) | (c.a & 0x0F)) & 0xFF)
             c.a = (c.a & 0xF0) | (v >> 4)
+            c.wz = (addr + 1) & 0xFFFF
             c.f = (c.f & F_C) | c._szxy(c.a) | \
                 (F_PV if c._parity8[c.a] else 0)
         ed[0x67] = (_rrd, 18)
@@ -1009,8 +1042,10 @@ class Z80:
                 c.f = f
                 if r != 6:
                     c.set_r8(r, v, c._pfx)
+                c.wz = (c.get_bc() + 1) & 0xFFFF
             def _outr(c, r=r):
                 c.bus.port_out(c.get_bc(), 0 if r == 6 else c.get_r8(r, c._pfx))
+                c.wz = (c.get_bc() + 1) & 0xFFFF
             ed[0x40 + r * 8] = (_inr, 12)
             ed[0x41 + r * 8] = (_outr, 12)
         # ---------------- block transfer & compare -------------------------
@@ -1028,6 +1063,7 @@ class Z80:
             f |= (F_PV if c.get_bc() else 0)
             f |= ((q & 0x08) and F_Y or 0) | ((q & 0x02) and F_X or 0)
             c.f = f
+            c.wz = c.get_hl()
             if repeat and c.get_bc():
                 c.pc = (c.pc - 2) & 0xFFFF
                 c._last_ts_extra = 5
@@ -1045,24 +1081,33 @@ class Z80:
             c.set_bc((c.get_bc() - 1) & 0xFFFF)
             c.f &= ~F_PV
             c.f |= (F_PV if c.get_bc() else 0)
+            c.wz = c.get_hl()
             if repeat and c.get_bc() and not (c.f & F_Z):
                 c.pc = (c.pc - 2) & 0xFFFF
                 c._last_ts_extra = 5
-        def _ini_like(c, inc, repeat):
-            c.b = (c.b - 1) & 0xFF
-            v = c.bus.port_in(c.get_bc())
-            c.bus.write(c.get_hl(), v)
-            # Undocumented flags of INI: N := bit 7 of input; S/Z/PV reflect
-            # the decremented B in a peculiar (K-style) way. Docs only
-            # promise N=1, C preserved. We set N and leave it.
-            v2 = (v + ((c.c + (1 if inc else -1)) & 0xFF)) & 0xFF
-            f = c.f & F_C
-            f |= F_N
-            if v2 < v:
-                f |= F_H | F_PV
-            f |= (((v2 & 0x08) and F_Y or 0) | ((v2 & 0x02) and F_X or 0))
-            f |= c._szxy(c.b) & (F_S | F_Z)
+        def _block_io_flags(c, v, t):
+            # MAME ini/outi flag model: S/Z/Y/X from B, H from the low
+            # nibble carry, PV from (t & 7) XOR B, N from input bit 7,
+            # C from bit 8 of t.
+            f = 0
+            f |= c._szxy(c.b)
+            if t & 0x100:
+                f |= F_C
+            if t & 0x10:
+                f |= F_H
+            q = (t & 0x07) ^ c.b
+            if self._parity8[q]:
+                f |= F_PV
+            if v & 0x80:
+                f |= F_N
             c.f = f
+        def _ini_like(c, inc, repeat):
+            v = c.bus.port_in(c.get_bc())      # BC before B is decremented
+            c.wz = (c.get_bc() + (1 if inc else -1)) & 0xFFFF
+            c.b = (c.b - 1) & 0xFF
+            c.bus.write(c.get_hl(), v)
+            t = ((c.c + (1 if inc else -1)) & 0xFF) + v
+            _block_io_flags(c, v, t)
             c.set_hl((c.get_hl() + (1 if inc else -1)) & 0xFFFF)
             if repeat and c.b:
                 c.pc = (c.pc - 2) & 0xFFFF
@@ -1070,15 +1115,10 @@ class Z80:
         def _outi_like(c, inc, repeat):
             v = c.bus.read(c.get_hl())
             c.b = (c.b - 1) & 0xFF
+            c.wz = (c.get_bc() + (1 if inc else -1)) & 0xFFFF
             c.bus.port_out(c.get_bc(), v)
-            v2 = (v + c.l) & 0xFF
-            f = c.f & F_C
-            f |= F_N
-            if v2 < v:
-                f |= F_H | F_PV
-            f |= (((v2 & 0x08) and F_Y or 0) | ((v2 & 0x02) and F_X or 0))
-            f |= c._szxy(c.b) & (F_S | F_Z)
-            c.f = f
+            t = c.l + v
+            _block_io_flags(c, v, t)
             c.set_hl((c.get_hl() + (1 if inc else -1)) & 0xFFFF)
             if repeat and c.b:
                 c.pc = (c.pc - 2) & 0xFFFF
@@ -1120,10 +1160,8 @@ class Z80:
         self.f = f
 
     # ---- r register: 7-bit counter, bit 7 read back as written by LD R,A.
-    # We keep bit 7 sticky (as on real NMOS silicon) and increment the low
-    # 7 bits once per M-cycle -- approximated here as +2 per instruction
-    # (fetch + refresh), +2 per prefix.
-    def _bump_r(self, m: int = 2) -> None:
+    # The low 7 bits increment once per M1 (opcode fetch); bit 7 is sticky.
+    def _bump_r(self, m: int = 1) -> None:
         self.r = (self.r & 0x80) | ((self.r + m) & 0x7F)
 
     def step(self) -> int:
@@ -1135,7 +1173,6 @@ class Z80:
         Z80 samples them (with the EI-delay rule handled below).
         """
         # ---- interrupt acceptance -------------------------------------
-        accept_ts = 0
         if getattr(self, "nmi_line", False):
             # NMI: unconditional; saves iff1 into iff2 and clears iff1.
             self.nmi_line = False       # NMI is edge-triggered: one-shot
@@ -1144,24 +1181,42 @@ class Z80:
             self.iff1 = False
             self._push(self.pc)
             self.pc = 0x0066             # fixed NMI vector
-            accept_ts = 17
-            self._bump_r(2)
-            return accept_ts
+            self.wz = self.pc
+            self._bump_r(1)
+            return 17
         # INT is accepted iff iff1 is set.  A halted CPU wakes and resumes
         # at the instruction after HALT; the harness owns the line's level.
         if self.int_line and self.iff1:
             self.halted = False
             self.iff1 = self.iff2 = False
-            self._push(self.pc)
             if self.im == 2:
                 data = self.bus.port_in(0xFFFF) & 0xFF   # vector on data bus
+                self._push(self.pc)
                 self.pc = ((self.i << 8) | data) & 0xFFFF
                 accept_ts = 19
-            else:
-                # IM0 would execute a supplied opcode; IM1 pushes 0x0038.
+            elif self.im == 1:
+                self._push(self.pc)
                 self.pc = 0x0038
                 accept_ts = 13
-            self._bump_r(2)
+            else:
+                # IM 0: the device supplies an instruction.  RST n and EI
+                # are the common cases; NOP is accepted silently.  Generic
+                # multi-byte vectors fall back to the IM1 vector.
+                vector = self.bus.port_in(0xFFFF) & 0xFF
+                if vector & 0xC7 == 0xC7:          # RST n
+                    self._push(self.pc)
+                    self.pc = vector & 0x38
+                elif vector == 0x00:               # NOP
+                    pass
+                elif vector == 0xFB:               # EI
+                    self._ei_pending = True
+                    self._ei_waited = False
+                else:
+                    self._push(self.pc)
+                    self.pc = 0x0038
+                accept_ts = 13
+            self.wz = self.pc
+            self._bump_r(1)
             return accept_ts
 
         # ---- HALT: burn 4 T per NOP-equivalent -------------------------
@@ -1177,19 +1232,17 @@ class Z80:
         table = self._t_base
         ts_extra_prefix = 0
         opcode = self._fetch8()
-        self._bump_r(2)   # one M-cycle for fetch + one for the refresh
+        self._bump_r(1)   # one M1 for the opcode fetch
         # Prefix handling: DD/FD/CB chain; DD/FD immediately before CB makes
         # an indexed CB.  Multiple DD/FD: the LAST one wins (real chips).
         while opcode in (0xDD, 0xFD, 0xCB, 0xED):
-            if opcode == 0xDD:
-                self._pfx = 0xDD
-                ts_extra_prefix = 4
-                self._bump_r()
-            elif opcode == 0xFD:
-                self._pfx = 0xFD
-                ts_extra_prefix = 4
-                self._bump_r()
-            elif opcode == 0xCB:
+            if opcode in (0xDD, 0xFD):
+                self._pfx = opcode
+                ts_extra_prefix += 4
+                opcode = self._fetch8()
+                self._bump_r(1)
+                continue
+            if opcode == 0xCB:
                 if self._pfx:
                     # DD CB d op / FD CB d op: indexed bit/rot block.
                     t = self._exec_ddcb(ts_extra_prefix)
@@ -1197,15 +1250,15 @@ class Z80:
                     return t
                 table = self._t_cb
                 opcode = self._fetch8()      # the CB sub-opcode
+                self._bump_r(1)
                 break
-            else:  # ED: cancels any DD/FD pending on real silicon
-                self._pfx = 0
-                ts_extra_prefix = 0
-                table = self._t_ed
-                opcode = self._fetch8()      # the ED sub-opcode
-                break
-            opcode = self._fetch8()
+            # ED: cancels any DD/FD pending on real silicon, but the
+            # prefix cycles already consumed still count.
+            self._pfx = 0
+            table = self._t_ed
+            opcode = self._fetch8()          # the ED sub-opcode
             self._bump_r(1)
+            break
 
         fn, ts = table[opcode]
         if self._disp_used and opcode == 0x36:
@@ -1252,8 +1305,8 @@ class Z80:
         grp, y, z = opcode >> 6, (opcode >> 3) & 7, opcode & 7
         base = self.ix if self._pfx == 0xDD else self.iy
         addr = (base + disp) & 0xFFFF
+        self.wz = addr
         v = self.bus.read(addr)
-        self._bump_r(1)
         ROT = (self._rlc, self._rrc, self._rl, self._rr,
                self._sla, self._sra, self._sll, self._srl)
         if grp == 0:
@@ -1278,7 +1331,7 @@ class Z80:
                 # index halves under the current prefix, which is what the
                 # real Z80 does here -- not plain H/L!).
                 self.set_r8(z, r, self._pfx, hl_addr=None)
-        return 23
+        return 23 + max(0, ts_extra_prefix - 4)
 
     # Convenience for harnesses: run n instructions.
     def run(self, n: int) -> int:

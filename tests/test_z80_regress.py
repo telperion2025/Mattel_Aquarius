@@ -502,11 +502,12 @@ class TestBitFlags(unittest.TestCase):
         self.assertEqual(cpu2.f & F_S, 0)
         self.assertEqual(cpu2.f & F_Z, F_Z)
 
-    def test_bit_hl_uses_address_high_byte(self):
-        # BIT 0,(HL) at HL=0x2800: Y/X come from the address high byte
-        # (the core's WZ approximation), not the memory byte (0x00).
+    def test_bit_hl_uses_wz_high_byte(self):
+        # BIT 0,(HL) at HL=0x2800 with WZ=$2800: Y/X come from WZ,
+        # not from the memory byte (0x00).
         cpu, bus = make_cpu([0xCB, 0x46, 0x76])
         cpu.h, cpu.l = 0x28, 0x00
+        cpu.wz = 0x2800
         bus.write(0x2800, 0x00)
         cpu.step()
         self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
@@ -633,6 +634,124 @@ class TestFlagConformance(unittest.TestCase):
                         self.assertEqual(
                             cpu.f, want,
                             f"A={a:02X} N={n} H={h} C={c}")
+
+
+class TestRRegister(unittest.TestCase):
+    """R increments once per M1, including one per prefix byte."""
+
+    def _r_after(self, prog):
+        cpu, _ = make_cpu(prog)
+        cpu.r = 0
+        cpu.step()
+        return cpu.r
+
+    def test_plain_instruction(self):
+        self.assertEqual(self._r_after([0x00]), 1)
+
+    def test_ed_instruction(self):
+        self.assertEqual(self._r_after([0xED, 0x47]), 2)
+
+    def test_dd_instruction(self):
+        self.assertEqual(self._r_after([0xDD, 0x21, 0x00, 0x00]), 2)
+
+    def test_cb_instruction(self):
+        self.assertEqual(self._r_after([0xCB, 0x00]), 2)
+
+    def test_ddcb_instruction(self):
+        self.assertEqual(self._r_after([0xDD, 0xCB, 0x00, 0x46]), 2)
+
+
+class TestInterruptMode0(unittest.TestCase):
+    def _cpu(self, vector):
+        cpu, bus = make_cpu([0x76])
+        cpu.sp = 0x8000
+        cpu.pc = 0x1234
+        cpu.im = 0
+        cpu.iff1 = cpu.iff2 = True
+        cpu.int_line = True
+        cpu.bus.port_in = lambda port: vector
+        return cpu, bus
+
+    def test_rst_vector(self):
+        cpu, bus = self._cpu(0xCF)          # RST $08
+        self.assertEqual(cpu.step(), 13)
+        self.assertEqual(cpu.pc, 0x0008)
+        self.assertEqual(cpu.sp, 0x7FFE)
+        self.assertEqual(bus.read(0x7FFE), 0x34)
+        self.assertEqual(bus.read(0x7FFF), 0x12)
+        self.assertEqual(cpu.wz, 0x0008)
+        self.assertFalse(cpu.iff1)
+
+    def test_nop_vector(self):
+        cpu, _ = self._cpu(0x00)
+        self.assertEqual(cpu.step(), 13)
+        self.assertEqual(cpu.pc, 0x1234)
+
+    def test_ei_vector_arms_delayed_enable(self):
+        cpu, _ = self._cpu(0xFB)
+        self.assertEqual(cpu.step(), 13)
+        self.assertTrue(cpu._ei_pending)
+        self.assertFalse(cpu.iff1)
+
+
+class TestWzBitFlags(unittest.TestCase):
+    """BIT (HL) takes Y/X from WZ, not from HL or the memory byte."""
+
+    def _bit_after_load(self, load_addr):
+        cpu, bus = make_cpu([
+            0x3A, load_addr & 0xFF, load_addr >> 8,   # LD A,($nnnn)
+            0x21, 0x00, 0x28,                         # LD HL,$2800
+            0xCB, 0x46,                               # BIT 0,(HL)
+            0x76,
+        ])
+        bus.write(load_addr, 0x00)
+        bus.write(0x2800, 0x00)
+        cpu.step()
+        cpu.step()
+        cpu.step()
+        return cpu
+
+    def test_wz_high_byte_with_no_xy(self):
+        cpu = self._bit_after_load(0x1234)    # WZ high = $12
+        self.assertEqual(cpu.f & (F3 | F5), 0)
+
+    def test_wz_high_byte_with_xy(self):
+        cpu = self._bit_after_load(0x2800)    # WZ high = $28
+        self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+
+
+class TestBlockIoFlags(unittest.TestCase):
+    def test_ini_port_order_and_flags(self):
+        cpu, bus = make_cpu([0xED, 0xA2, 0x76])
+        cpu.b, cpu.c = 0x02, 0x34
+        cpu.h, cpu.l = 0x30, 0x00
+        ports = []
+        cpu.bus.port_in = lambda port: ports.append(port) or 0x55
+        self.assertEqual(cpu.step(), 16)
+        self.assertEqual(ports, [0x0234])       # BC before B decrement
+        self.assertEqual(cpu.b, 1)
+        self.assertEqual((cpu.h << 8) | cpu.l, 0x3001)
+        self.assertEqual(bus.read(0x3000), 0x55)
+        self.assertEqual(cpu.wz, 0x0235)
+        # t = (C+1)+v = $8A: no S/Z/YX from B=1, no H, even parity
+        # of ((t & 7) ^ B) = 3, N=0, C=0.
+        self.assertEqual(cpu.f, F_PV)
+
+    def test_outi_port_order_and_flags(self):
+        cpu, bus = make_cpu([0xED, 0xA3, 0x76])
+        cpu.b, cpu.c = 0x02, 0x34
+        cpu.h, cpu.l = 0x30, 0x00
+        bus.write(0x3000, 0x55)
+        ports = []
+        cpu.bus.port_out = lambda port, value: ports.append((port, value))
+        self.assertEqual(cpu.step(), 16)
+        self.assertEqual(ports, [(0x0134, 0x55)])  # BC after B decrement
+        self.assertEqual(cpu.b, 1)
+        self.assertEqual((cpu.h << 8) | cpu.l, 0x3001)
+        self.assertEqual(cpu.wz, 0x0135)
+        self.assertEqual(cpu.f & F_H, F_H)
+        self.assertEqual(cpu.f & F_PV, 0)   # parity of ((t & 7) ^ B) = 4
+        self.assertEqual(cpu.f & F_N, 0)
 
 
 if __name__ == "__main__":
