@@ -21,9 +21,10 @@ import pathlib
 import sys
 
 from .frontend_model import RAM_PACK_CHOICES, AquariusApp, RomError
+from .machine import FRAME_HZ
 
 SCALE = 2                     # screen pixel size
-TICK_MS = 20                  # UI tick (~50 fps worth of model frames)
+TICK_MS = max(1, round(1000 / FRAME_HZ))   # ~17 ms at 59.66 Hz
 
 
 def _ppm_b64(pixels: bytes, w: int, h: int) -> str:
@@ -44,11 +45,21 @@ class AquariusWindow:
         self.tk = tk.Tk()
         self.tk.title("Mattel Aquarius")
         self._monitor = None
+        self._audio_sink = None
+        self._init_audio()
         self._build_screen()
         self._build_menu()
         self._build_status()
         self._bind_keys()
         self.tk.after(TICK_MS, self._tick)
+
+    def _init_audio(self) -> None:
+        """Attach host audio when pygame.mixer is available; stay silent otherwise."""
+        from .sound import make_audio_sink
+        sink = make_audio_sink()
+        if sink.available:
+            self._audio_sink = sink
+            self.app.enable_audio()
 
     # ---- screen ------------------------------------------------------------
     def _build_screen(self) -> None:
@@ -232,6 +243,8 @@ class AquariusWindow:
     # ---- loop --------------------------------------------------------------------
     def _tick(self):
         self.app.tick(1)
+        if self._audio_sink is not None and self.app.audio is not None:
+            self._audio_sink.play(self.app.audio.drain())
         self._draw()
         if self._monitor is not None:
             self._update_monitor()

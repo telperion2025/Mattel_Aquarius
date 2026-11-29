@@ -55,6 +55,7 @@ class AquariusMachine:
         self.frames = 0
         self.interrupts = True
         self._int_pending = False
+        self.audio = None
         self.frame_callback = None
         self._reset()
 
@@ -114,6 +115,8 @@ class AquariusMachine:
         self.bus.vsync_level = self.vsync_level_at(self.total_tstates)
         if hasattr(self.bus, "tick"):
             self.bus.tick(dt)     # advance tape-input (EAR) playback
+        if self.audio is not None:
+            self.audio.tick(dt)
         return dt
 
     def run_frame(self) -> None:
