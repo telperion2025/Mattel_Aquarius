@@ -1,6 +1,6 @@
 # Testing the Mattel Aquarius emulator
 
-**Status:** complete (2026-11-29) — 132 tests, ~3 minutes, all green at
+**Status:** complete (2026-11-29) — 168 tests, ~2 minutes, all green at
 HEAD. This is the testing guide for the whole suite: how to run it,
 what each stage's tests prove, and the one manual pass that remains.
 
@@ -27,7 +27,7 @@ Single stage, verbose:
 python3 -m unittest tests.test_aquarius_stage4 -v
 ```
 
-Expected: `Ran 132 tests ... OK`, about three minutes on a laptop (the
+Expected: `Ran 168 tests ... OK`, about two minutes on a laptop (the
 cart boots and cassette round trips dominate).
 
 ## Acceptance philosophy
@@ -65,9 +65,25 @@ path (frontend logic lives in the model, `aquarius/frontend_model.py`),
 | `test_aquarius_stage6.py` | 6 | .CAQ container, PNG encoder, disassembler opcodes + ROM cross-check, frontend model: ROM verify, snapshots, pause/turbo, CAQ tape round trip through the ROM |
 | `test_aquarius_stage7.py` | 7 | Colour nibble order (ROM-empirical $06 fill), block-graphics glyphs, colour framebuffer, MAME clock constants |
 | `test_aquarius_stage8.py` | 8 | No-ROM shell: floating bus, pc pinned at $38, banner, runtime ROM verification |
+| `test_aquarius_audio.py` | 2-5 | Sample rendering, AY tone mixing, speaker levels, machine audio hook, reset reattachment |
+| `test_aquarius_frontends.py` | 6-7 | Headless pygame loop (RGB frames, quit), Tk tick rate |
+| `test_zex.py` | 0 | Minimal CP/M BDOS harness used by the ZEXALL/ZEXDOC runner |
 
 (Stage 2's machine-level acceptance lives inside the stage-3 module;
 there is no `test_aquarius_stage2.py`.)
+
+### Optional CPU conformance
+
+The focused tests cover the ED/IM/RRD/RLD, indexed, CP/BIT/DAA and
+block-I/O rules.  For a full instruction-level run, supply a CP/M
+`zexall.com` or `zexdoc.com` (not distributed) and use:
+
+```sh
+python3 tools/run_zex.py path/to/zexall.com --max-steps 1000000
+```
+
+The harness traps BDOS functions 0, 2 and 9.  ZEXALL is very slow under
+pure Python, so start with a bounded `--max-steps` run.
 
 ## Timing expectations
 
@@ -81,6 +97,9 @@ calibrated numbers matter if you touch timing:
 - cart boot to title: ~300 frames; cart + 320 frames of gameplay is
   the sound-driver acceptance window
 - CSAVE/CLOAD: ~180 frames each
+- VSYNC: low for the first 2.8 ms (`VSYNC_T`) of each 59,998 T frame,
+  high during active scan
+- audio: 44,100 samples/s; the engine clocks the AY at CPU/2
 
 ## The one manual pass: tkinter
 

@@ -49,6 +49,40 @@ def _unpack_json(text: str):
     return json.loads(zlib.decompress(base64.b64decode(text)))
 
 
+def _load_manifest(manifest=None) -> dict:
+    """basename -> md5 from the manifest (default: docs/aquarius/manifest.md5)."""
+    if manifest is None:
+        manifest = _DEFAULT_MANIFEST
+    manifest = pathlib.Path(manifest)
+    try:
+        text = manifest.read_text()
+    except OSError as e:
+        raise RomError(f"cannot read manifest {manifest}: {e}") from e
+    expected = {}
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2:
+            expected[pathlib.Path(parts[1]).name] = parts[0].lower()
+    return expected
+
+
+def _load_verified(rom_dir: pathlib.Path, name: str, expected: dict) -> bytes:
+    path = rom_dir / name
+    if not path.exists():
+        raise RomError(f"missing ROM image: {path}")
+    data = path.read_bytes()
+    want = expected.get(name)
+    if want and not verify_md5(data, want):
+        raise RomError(
+            f"{name}: md5 {hashlib.md5(data).hexdigest()} does not "
+            f"match manifest {want}")
+    return data
+
+
+ROM_VARIANTS = ("s1", "s2")
+_ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2"}
+
+
 class RomError(Exception):
     """ROM image missing or failed manifest verification."""
 
@@ -59,7 +93,7 @@ class AquariusApp:
     def __init__(self, rom_basic: bytes, chargen: bytes,
                  ram_pack_kb: int = 0, cart: bytes = None,
                  mini_expander: bool = False,
-                 no_rom: bool = False) -> None:
+                 no_rom: bool = False, rom_variant: str = "s1") -> None:
         # [C] Stage 8 (design-spec §8 TBD #4): with no_rom=True the app
         # runs the documented no-ROM shell -- a real machine model
         # (floating bus, pc pinned at $38) plus an emulator-side banner
@@ -68,6 +102,7 @@ class AquariusApp:
         self.no_rom = no_rom
         self.rom_basic = rom_basic
         self.chargen = chargen
+        self.rom_variant = rom_variant
         self.ram_pack_kb = ram_pack_kb
         self.cart = cart
         self.mini_expander = mini_expander
@@ -81,48 +116,31 @@ class AquariusApp:
     @classmethod
     def from_directory(cls, rom_dir, ram_pack_kb: int = 0,
                        mini_expander: bool = False,
-                       manifest=None) -> "AquariusApp":
+                       manifest=None, rom_variant: str = "s1") -> "AquariusApp":
         """Load + verify the decoded ROM set from `rom_dir`.
 
         `manifest` is an md5 manifest file (path) with lines of
         "<md5>  <path>"; entries are matched by basename against the
         ROM files.  Raises RomError if a file is missing or its hash
-        disagrees with the manifest.
+        disagrees with the manifest.  `rom_variant` selects `aq.u2`
+        (S1, default) or `aq_s2.u2` (S2).
         """
+        if rom_variant not in ROM_VARIANTS:
+            raise ValueError(
+                f"rom_variant must be one of {', '.join(ROM_VARIANTS)}")
         rom_dir = pathlib.Path(rom_dir)
-        if manifest is None:
-            manifest = _DEFAULT_MANIFEST
-        manifest = pathlib.Path(manifest)
-        try:
-            manifest_text = manifest.read_text()
-        except OSError as e:
-            raise RomError(f"cannot read manifest {manifest}: {e}") from e
-        expected = {}
-        for line in manifest_text.splitlines():
-            parts = line.split()
-            if len(parts) == 2:
-                expected[pathlib.Path(parts[1]).name] = parts[0]
-        rom = {}
-        for name in ("aq.u2", "aq2.u5"):
-            p = rom_dir / name
-            if not p.exists():
-                raise RomError(f"missing ROM image: {p}")
-            data = p.read_bytes()
-            want = expected.get(name)
-            if want and not verify_md5(data, want):
-                raise RomError(
-                    f"{name}: md5 {hashlib.md5(data).hexdigest()} does not "
-                    f"match manifest {want}")
-            rom[name] = data
-        return cls(rom["aq.u2"], rom["aq2.u5"],
-                   ram_pack_kb=ram_pack_kb, mini_expander=mini_expander)
+        expected = _load_manifest(manifest)
+        rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
+        chargen = _load_verified(rom_dir, "aq2.u5", expected)
+        return cls(rom, chargen, ram_pack_kb=ram_pack_kb,
+                   mini_expander=mini_expander, rom_variant=rom_variant)
 
     # ---- Machine ----------------------------------------------------------
     def reset(self) -> None:
         self.machine = AquariusMachine(
             self.rom_basic, self.chargen, ram_pack_kb=self.ram_pack_kb,
             cart=self.cart, mini_expander=self.mini_expander,
-            no_rom=self.no_rom)
+            no_rom=self.no_rom, rom_variant=self.rom_variant)
         self.deck = TapeDeck()
         self.deck.attach_recorder(self.machine)
         if self.no_rom:
@@ -173,30 +191,21 @@ class AquariusApp:
             for i, ch in enumerate(line):
                 bus.write(screen + (top + r) * 40 + c0 + i, ord(ch))
 
-    def reconfigure_roms(self, rom_dir, manifest=None) -> None:
+    def reconfigure_roms(self, rom_dir, manifest=None,
+                         rom_variant=None) -> None:
         """Load + verify a ROM set at runtime; leaves shell mode."""
+        if rom_variant is None:
+            rom_variant = self.rom_variant
+        if rom_variant not in ROM_VARIANTS:
+            raise ValueError(
+                f"rom_variant must be one of {', '.join(ROM_VARIANTS)}")
         rom_dir = pathlib.Path(rom_dir)
-        if manifest is None:
-            manifest = _DEFAULT_MANIFEST
-        expected = {}
-        for line in pathlib.Path(manifest).read_text().splitlines():
-            parts = line.split()
-            if len(parts) == 2:
-                expected[pathlib.Path(parts[1]).name] = parts[0]
-        for name in ("aq.u2", "aq2.u5"):
-            p = rom_dir / name
-            if not p.exists():
-                raise RomError(f"missing ROM image: {p}")
-            data = p.read_bytes()
-            want = expected.get(name)
-            if want and not verify_md5(data, want):
-                raise RomError(
-                    f"{name}: md5 {hashlib.md5(data).hexdigest()} does not "
-                    f"match manifest {want}")
-            if name == "aq.u2":
-                self.rom_basic = data
-            else:
-                self.chargen = data
+        expected = _load_manifest(manifest)
+        rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
+        chargen = _load_verified(rom_dir, "aq2.u5", expected)
+        self.rom_basic = rom
+        self.chargen = chargen
+        self.rom_variant = rom_variant
         self.no_rom = False
         self.reset()
 
@@ -258,6 +267,11 @@ class AquariusApp:
 
     def restore_snapshot(self, snap: dict) -> None:
         m = self.machine
+        if "expansion" in snap and len(snap["expansion"]) != \
+                len(m.bus.expansion_state()):
+            raise ValueError(
+                f"snapshot has {len(snap['expansion'])} expansion packs, "
+                f"machine has {len(m.bus.expansion_state())}")
         m.restore(snap["cpu"])
         m.bus.ram[:] = base64.b64decode(snap["ram"])
         m.bus.software_lock = snap.get("software_lock", 0)

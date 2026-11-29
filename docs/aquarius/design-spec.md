@@ -119,11 +119,11 @@ docs/           # this spec, plus phase notes
 [C] 2026-11-29, closed in Stage 7: the ROM's own boot fill of colour RAM is $06 screen-wide = black foreground on cyan background, so high nibble = fg, low nibble = bg. Block-graphics codes ($80-$FF) are chargen glyphs, not inverse video; inverse is done by swapping the colour nibbles.
 - Character generator: 256 glyphs from the 2 KB charset ROM; glyphs above ASCII are the Aquarius block/graphics set, giving the 80×72 block-graphics mode as 2×1 sub-cells per character [C].
 - Renderer produces a flat framebuffer (e.g. 320×240-upscaled surface); frontends only blit. Per-cell dirty tracking for speed.
-- Vertical sync exposed at $FD bit 0; active scan ~12.8 ms, vsync 3.6 ms PAL / 2.8 ms NTSC [C] — used by BASIC's WAIT loops, so the scheduler must honour it approximately, not cycle-exactly.
+- Vertical sync exposed at $FD bit 0; active scan ~12.8 ms, vsync 3.6 ms PAL / 2.8 ms NTSC [C] — used by BASIC's WAIT loops. The scheduler now computes the level from the current T-state (low for the first 2.8 ms of each frame) and holds the frame INT until accepted.
 
 ## 5. Sound
 
-- Base machine: single 1-bit output shared with cassette (port $FC) [C]. Model like the Ace: port-direction clicks into a mixed audio stream, silent no-op fallback when no audio device.
+- Base machine: single 1-bit output shared with cassette (port $FC) [C]. `AudioEngine` mixes it with the AY into 16-bit mono samples; pygame.mixer is the optional host sink and a silent no-op is used without a device.
 - Mini Expander: full AY-3-8910 emulation (3 square voices, noise, envelope, hand controllers on the chip's I/O regs 14/15; select at $F7, data at $F6) [C, Stage 5 complete 2026-11-29]. This is a reusable campaign asset (Intellivision ecosystem, MSX, later) — write `ay38910.py` as an independent, importable module [S].
 
 ## 6. Cassette and file formats
@@ -139,7 +139,7 @@ The $FF XOR scrambler matters for cartridge games: pattern generated from cartri
 
 ## 8. Frontends
 
-- **tkinter primary** (house standard, per the Ace): ROM verify on load, RAM-pack sizes (4/20/52 KB), Mini Expander toggle, cart slot mount, tape deck with auto-play, state snapshots, screenshots, pause/turbo, Monitor window (memory/registers/disassembly).
+- **tkinter primary** (house standard, per the Ace): ROM verify on load, RAM-pack sizes (4/20/52 KB), Mini Expander toggle, cart slot mount, tape deck with auto-play, state snapshots (CPU/RAM/expansion/AY/tape), screenshots, optional audio, pause/turbo, Monitor window (memory/registers/disassembly).
 - **pygame** secondary for the Dead Silicon capture pass.
 - **Headless harness**: scripted runs, SVG/PNG frame captures, tape round-trips — the Gorillas/Rogue pipeline reuse.
 - ROM never committed; loader verifies user-supplied ROM by hash and falls back to a documented "no ROM" shell [TBD #4: pin the MD5 once Andrew supplies the dump].

@@ -17,18 +17,20 @@ from aquarius.video import (
 )
 
 ROMS = ROOT / "decoded" / "roms"
-HAVE_ROMS = (ROMS / "aq.u2").exists()
+HAVE_ROMS = ((ROMS / "aq.u2").exists() and
+             (ROMS / "aq2.u5").exists())
 
 SCREEN_RAM = 0x3000
 COLOUR_RAM = 0x3400
 
 
+@unittest.skipUnless(HAVE_ROMS, "user-supplied ROMs not present")
 class TestGlyphs(unittest.TestCase):
     """The 2 KB chargen is 256 glyphs; codes >= $80 are block graphics."""
 
     def _bus_with_real_chargen(self):
         from aquarius.memory import AquariusBus
-        cg = open(ROMS / "aq2.u5", "rb").read()
+        cg = (ROMS / "aq2.u5").read_bytes()
         return AquariusBus(bytes(0x2000), cg)
 
     def test_glyph_is_full_8_bit(self):
@@ -45,7 +47,7 @@ class TestGlyphs(unittest.TestCase):
         # The $80-$FF set is a mix of coarse 2x1 sub-blocks ($80, $88,
         # $FE...) and fine 1-pixel detail/dither glyphs ($81, $AA/$55
         # dithers); the coarse vocabulary dominates (about 2/3 of bytes) but not exclusively.
-        cg = open(ROMS / "aq2.u5", "rb").read()
+        cg = (ROMS / "aq2.u5").read_bytes()
         coarse = sum(cg[c * 8:(c + 1) * 8].count(b)
                      for c in range(0x80, 0x100) for b in (0x00, 0xFF, 0xF0, 0x0F))
         total = 128 * 8
