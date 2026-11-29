@@ -33,7 +33,7 @@ Hardware facts that drive the design. Sources: vdSteenoven.com tech pages ([C]) 
 | Cartridges | Upper 16 K region reserved ($C000â$FFFF); ROM recognisation on boot | [C] |
 | Sound | 1-bit speaker shared with cassette output (port $FC); AY-3-8910 + 2 joystick ports only via Mini Expander | [C] |
 | Keyboard | 49-key rubber chiclet, 6-row Ã 8-column matrix scanned via high address bus (A15âA8) | [C] |
-| Storage | Cassette, 5-pin DIN, ~1200 baud tone format | [C] |
+| Storage | Cassette, 5-pin DIN, tone format (see §2 cassette note) | [C] |
 | Printer | 1200 baud serial, single-bit port $FE (40-column thermal) | [C] |
 
 ### I/O port map [C]
@@ -48,7 +48,17 @@ Hardware facts that drive the design. Sources: vdSteenoven.com tech pages ([C]) 
 | $F0â$F7 | Mini Expander: AY-3-8910 and joysticks [S] |
 | $E8â$EA | Floppy interface â stub, out of scope v1 |
 
-Cassette format [C]: start bit 0, 8 data bits, 2 stop bits; mark = 2 cycles at 0.6 ms, space = 2 cycles at 1.2 ms; BASIC writes 16 sync bytes of $FF, loader requires 6 consecutive sync bytes. The software lock XORs CPUâexternal-bus data with the $FF pattern; pattern gated to 0 during I/O operations.
+Cassette format [C, corrected 2026-11-29 from the ROM disassembly + in-emulator
+measurement -- the original 0.6/1.2 ms mark/space figures below were wrong]:
+one start bit (0), 8 data bits MSB-first, 2 stop bits (1); each bit is 4
+half-cycles on port $FC (levels 0,1,0,1), half-cycle a $40 (1 bit, ~1051 T)
+or $80 (0 bit, ~2075 T) delay loop.  SAVESYNC writes 12 x $FF then one $00;
+the loader requires 6 consecutive $FF sync bytes.  File format:
+[16 x $00 gap + ~1 s pause][sync][6-byte name][sync][data], data ends on
+10 consecutive $00.  Full detail: docs/aquarius/stage-3.md.
+(Superseded original: "start bit 0, 8 data bits, 2 stop bits; mark = 2
+cycles at 0.6 ms, space = 2 cycles at 1.2 ms; BASIC writes 16 sync bytes
+of $FF, loader requires 6 consecutive sync bytes".) The software lock XORs CPUâexternal-bus data with the $FF pattern; pattern gated to 0 during I/O operations.
 
 ## 3. Architecture
 

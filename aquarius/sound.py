@@ -14,7 +14,9 @@ Stage 4 acceptance: 1-bit click tests; AY-3-8910 register acceptance; joysticks.
 import struct
 from typing import Callable, List, Tuple
 
-CLOCK_HZ = 4_000_000              # Z80A clock (shared with cassette) [C]
+CLOCK_HZ = 3_500_000             # Z80A clock, NTSC machine [C, corrected
+                                 # 2026-11-29 from an earlier 4 MHz assumption
+                                 # -- see aquarius/machine.py CLOCK_HZ]
 RATE = 44_100                     # host playback rate
 AMPLITUDE = 16_000                # 16-bit half-swing
 CHUNK_SAMPLES = 2_048

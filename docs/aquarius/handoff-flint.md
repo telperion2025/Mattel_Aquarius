@@ -1,5 +1,11 @@
 # Hand-off brief: Mattel Aquarius emulator (for Flint 40B / Opencode)
 
+> Historical record: this is the original Flint 40B/Opencode hand-off
+> brief, kept unedited as provenance. Several of its facts were later
+> disproved (the TMS9928A VDP, 4 MHz clock, PAL timing, the
+> mark/space cassette figures) and corrected in the stage docs and
+> design spec with dated notes. Trust the stage docs, not this file.
+
 Audience: a local coding model working in this repo. Read this before writing code.
 The design spec is `docs/aquarius/design-spec.md` — the brief below only scopes
 and sequences the work; the spec remains authoritative for hardware detail.

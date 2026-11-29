@@ -86,7 +86,7 @@ class AquariusMachine:
         cpu.int_line = False
 
     def run_frame(self) -> None:
-        """Advance the machine by one PAL frame (80000 T-states).
+        """Advance the machine by one NTSC frame (58333 T-states).
 
         Issues the single video interrupt pulse first; the CPU accepts it
         at the next instruction boundary where iff1 allows.

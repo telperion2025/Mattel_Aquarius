@@ -209,11 +209,10 @@ class AquariusBus:
         return data
 
     def _cart_write(self, addr: int, value: int) -> None:
-        if self.cart is None:
-            return
-        off = addr - CART_BASE
-        if 0 <= off < len(self.cart):
-            self.cart = self.cart[:off] + bytes([value & 0xFF]) + self.cart[off + 1:]
+        # Cartridges are ROM: writes to the slot are ignored (fixed
+        # 2026-11-29 -- the old code mutated the cart image on every write,
+        # so a stray POKE to $C000+ silently corrupted the cartridge).
+        return
 
     # ---- Convenience views ------------------------------------------------
     def screen_text(self) -> bytes:
