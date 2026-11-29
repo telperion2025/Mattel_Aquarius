@@ -1,118 +1,294 @@
-"""Aquarius cassette codec: tone save/load (design-spec §6, Stage 3).
+"""Aquarius cassette: ROM-derived tone codec + tape deck (Stage 3).
 
-Tone codec per design-spec §2: start bit 0, 8 data bits, 2 stop bits;
-mark = 2 cycles at 0.6 ms, space = 2 cycles at 1.2 ms; BASIC writes 16 sync
-bytes of $FF, loader requires 6 consecutive sync bytes.
+Everything below is transcribed from the S1 BASIC ROM disassembly
+(resources/tech/aqemu-rom-disassembly.txt), not invented:
 
-Emulation model (Ace methodology, adapted): the tape line is a square wave
-modelled as a sequence of (level, duration_T) pulses; each bit is one tone
-whose level is mark (high) or space (low).
+TAPEBYTE  $1b8a  One start bit (0), 8 data bits MSB-first, 2 stop bits (1).
+                Each bit cell ($1bac) is 4 half-cycles written to port $FC
+                (B counts 4,3,2,1 -> bit0 of the OUT value gives level
+                0,1,0,1), each half-cycle a delay of $40 (64) iterations
+                for a 1 bit or $80 (128) for a 0 bit of `dec h; jr nz`
+                = 16 T per iteration.
+SAVESYNC  $1bbc  12 x $FF then one $00, each as a framed TAPEBYTE.
+BYTEREAD  $1bce  Sync search: 6 consecutive $FF bytes followed by $00.
+BYTEREAD2 $1b4d  Byte reader: waits for a long (0-tone) period as the start
+                bit, then 8 times measures one full tone period by counting
+                `inc a; in b,(c); rr b; jr` loops (~36 T per count) and
+                comparing with $49 (73): count < $49 -> 1 bit, else 0 bit.
+                Note each measured period is preceded by an edge-wait phase
+                that consumes another period, so one reader call consumes
+                the two periods a written bit cell lasts.
+ST_CSAVE  $1c08  Tape file: [16 x $00 gap + ~1 s pause] [sync] [6-byte
+                name] [sync] [program bytes BASTART..BASEND].
+ST_CLOAD  $1c2b  Loop: [sync] [6 name bytes]; name mismatch -> print
+                "Skip: <name>", read 10 consecutive $00, retry; match ->
+                "Found: <name>", then [sync] [data bytes stored from
+                BASTART until 10 consecutive $00 are read].
 
-    * encode: bytes -> tone pulses (start bit + 8 data bits + stop bits).
-    * decode: tone pulses -> bytes (edge/interval measured).
-    * render: pulses -> 16-bit mono sample buffer at a host rate (WAV body).
+Tone calibration [C]: the writer's half-cycle is 64*16 = 1024 T (1 bit) or
+128*16 = 2048 T (0 bit) plus ~16 T of OUT/LD overhead.  The reader's
+decision threshold is 73 counts * ~36 T = ~2628 T per measured period, so
+any half-cycle pair totalling clearly below 2628 T reads as 1 and clearly
+above reads as 0.  HALF_T_ONE/HALF_T_ZERO sit comfortably either side
+(2080 / 4144 T); the codec does not need cycle-exact timing.
 """
 
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 
-CLOCK_HZ = 4_000_000                # Z80A clock [C]
-BAUD = 1200                         # cassette tone format [C]
-T_BIT = CLOCK_HZ / BAUD            # 3333.33 T per bit @ 1200 baud
-MARK_HALF_T = 2400                  # mark: half-period 0.6 ms [C]
-SPACE_HALF_T = 4800                 # space: half-period 1.2 ms [C]
-SYNC_BYTES = 16                     # BASIC writes 16 sync bytes of $FF [C]
-MIN_SYNC = 6                        # loader requires 6 consecutive syncs [C]
+CLOCK_HZ = 3_500_000              # NTSC Aquarius Z80 clock [C]
+
+# Tone half-cycle lengths in T-states [C, calibrated from the ROM]
+HALF_T_ONE = 1040                 # 1 bit:  64 * 16 T + OUT overhead
+HALF_T_ZERO = 2072                # 0 bit: 128 * 16 T + OUT overhead
+PERIOD_ONE = 2 * HALF_T_ONE       # 2080 T  < threshold
+PERIOD_ZERO = 2 * HALF_T_ZERO    # 4144 T  > threshold
+READER_THRESHOLD_T = 0x49 * 36    # reader cut-off: 73 counts * ~36 T [C]
+
+# Block layout constants [C, ROM]
+GAP_ZEROS = 16                    # ST_CSAVE leading gap of $00 bytes
+GAP_PAUSE_T = 0x1F40 * 16         # ~1 s SLEEPBC pause after the gap
+SYNC_FF = 12                      # SAVESYNC writes 12 x $FF ...
+SYNC_TAIL = 1                     # ... then one $00
+NAME_LEN = 6                      # program names are 6 bytes
+END_ZEROS = 10                    # ST_CLOAD data end: 10 consecutive $00
+
+Pulse = Tuple[int, int]           # (duration_T, level)
 
 
-def bits_of(data: bytes, start_bit: int = 0, stop_bits: int = 2) -> List[int]:
-    """Bit sequence for `data`: start bit, 8 data bits MSB-first, stop bits."""
-    out = [start_bit & 1]
-    for byte in data:
-        for shift in range(7, -1, -1):
-            out.append((byte >> shift) & 1)
-    for _ in range(stop_bits):
-        out.append(1)
+# --------------------------------------------------------------------------
+# Synthesis: bytes -> tone pulses
+# --------------------------------------------------------------------------
+
+def bit_cell(bit: int) -> List[Pulse]:
+    """One bit cell: 4 half-cycles at level 0,1,0,1 (ROM $1bac)."""
+    dur = HALF_T_ONE if bit else HALF_T_ZERO
+    return [(dur, 0), (dur, 1), (dur, 0), (dur, 1)]
+
+
+def byte_frame(byte: int) -> List[Pulse]:
+    """One byte as written by TAPEBYTE $1b8a: start 0, 8 data bits
+    MSB-first, 2 stop bits (all as bit cells)."""
+    out: List[Pulse] = bit_cell(0)
+    for shift in range(7, -1, -1):
+        out.extend(bit_cell((byte >> shift) & 1))
+    out.extend(bit_cell(1))
+    out.extend(bit_cell(1))
     return out
 
 
-def pulses_for_bits(bits: List[int]) -> List[Tuple[int, int]]:
-    """Tone pulses for a bit list: one square wave per bit.
+def sync_block() -> List[Pulse]:
+    """SAVESYNC $1bbc: 12 x $FF then one $00."""
+    out: List[Pulse] = []
+    for _ in range(SYNC_FF):
+        out.extend(byte_frame(0xFF))
+    out.extend(byte_frame(0x00))
+    return out
 
-    A mark bit is a high tone, a space bit a low tone; each tone's duration
-    is the mark/space half-period (2 cycles per design-spec §2).
+
+def gap_block(pause: bool = True) -> List[Pulse]:
+    """ST_CSAVE inter-file gap: 16 x $00 bytes then a ~1 s pause."""
+    out: List[Pulse] = []
+    for _ in range(GAP_ZEROS):
+        out.extend(byte_frame(0x00))
+    if pause:
+        out.append((GAP_PAUSE_T, 0))
+    return out
+
+
+def file_block(name: bytes, data: bytes, gap: bool = False,
+               end_zeros: int = END_ZEROS) -> List[Pulse]:
+    """One complete CSAVE-format tape file.
+
+    name is truncated/padded with $00 to 6 bytes.  end_zeros $00 bytes are
+    appended after the data because ST_CLOAD's data loop only terminates on
+    END_ZEROS consecutive $00 bytes read from tape [C, ROM $1d51].
     """
-    pulses: List[Tuple[int, int]] = []
-    for b in bits:
-        level = 1 if b else 0
-        dur = MARK_HALF_T if level else SPACE_HALF_T
-        period = 2 * dur
-        pulses.append((level, period // 2))
-        pulses.append((level ^ 1, period // 2))
-    return pulses
+    if len(name) > NAME_LEN:
+        name = name[:NAME_LEN]
+    name = bytes(name) + b"\x00" * (NAME_LEN - len(name))
+    out: List[Pulse] = []
+    if gap:
+        out.extend(gap_block())
+    out.extend(sync_block())
+    for b in name:
+        out.extend(byte_frame(b))
+    out.extend(sync_block())
+    for b in data:
+        out.extend(byte_frame(b))
+    for _ in range(end_zeros):
+        out.extend(byte_frame(0x00))
+    return out
 
 
-def encode(data: bytes) -> List[Tuple[int, int]]:
-    """Encode bytes -> tone pulses."""
-    return pulses_for_bits(bits_of(data))
+def half_cycles(pulses: List[Pulse]) -> List[Pulse]:
+    """Merge runs of equal level into single half-cycles."""
+    out: List[Pulse] = []
+    for dur, lv in pulses:
+        lv &= 1
+        if out and out[-1][1] == lv:
+            out[-1] = (out[-1][0] + dur, lv)
+        else:
+            out.append((dur, lv))
+    return out
 
 
-def decode(pulses: List[Tuple[int, int]]) -> bytes:
-    """Edge/interval-measured decode of a tone pulse stream -> bytes.
+def periods(pulses: List[Pulse]) -> List[int]:
+    """Full tone periods (rising-edge to rising-edge) in T-states."""
+    hcs = half_cycles(pulses)
+    return [hcs[i][0] + hcs[i + 1][0] for i in range(0, len(hcs) - 1, 2)]
 
-    Bits are recovered by measuring tone periods and splitting each tone into
-    its data bits (start/stop handled by framing flags).  Stage 3 acceptance:
-    `VARIABLE MINE` -> `SAVE TEST` -> decode -> dictionary bytes.
+
+# --------------------------------------------------------------------------
+# Reference decoder: tone pulses -> bytes (models the ROM reader)
+#
+# CALCLAG ($1b62) emulated at half-cycle granularity:
+#   wait input 0, wait input 1 (this is where the phase aligns), then count
+#   one 1-half + the following 0-half; exit at the next rising edge.  Each
+#   call therefore consumes 2 half-cycles past its entry and *preserves* its
+#   phase: entered on a 1-half it measures a pure (h2,h3) cell pair; entered
+#   one half earlier it measures the mixed (h4,h1') cross-cell pair.
+#   A well-formed tape starts with a 0-half after silence, so the reader's
+#   very first call skips only that half and settles into the pure-pair
+#   phase -- verified against the real ROM: it decodes synthesized tapes
+#   of $FF/$00/$80.../$01/$AA/$55 names byte-perfectly.
+# --------------------------------------------------------------------------
+
+def _calclag(hcs: List[Pulse], pos: int) -> Tuple[int, int]:
+    """One CALCLAG call.  Returns (measured_period_T, next_pos)."""
+    n = len(hcs)
+    while pos < n and hcs[pos][1] == 1:      # wait input 0
+        pos += 1
+    while pos < n and hcs[pos][1] == 0:      # wait input 1
+        pos += 1
+    if pos + 1 >= n:
+        raise ValueError("waveform exhausted")
+    measured = hcs[pos][0] + hcs[pos + 1][0]  # 1-half + following 0-half
+    return measured, pos + 2
+
+
+def read_byte_wave(hcs: List[Pulse], pos: int) -> Tuple[int, int]:
+    """One BYTEREAD2 frame: hunt the start bit (long pair), read 8 bits.
+
+    Returns (byte, next_pos).  Bits are MSB-first; a measured period below
+    READER_THRESHOLD_T is a 1 bit (short = high tone).
     """
-    if not pulses:
-        return b""
-    period = 2 * pulses[0][1]
-    bits: List[int] = []
-    level = pulses[0][0]
-    acc = 0.0
-    last_level = level
-    tones: List[Tuple[int, int]] = []      # (level, duration) merged
-    cur_level, cur_dur = pulses[0]
-    for lv, dur in pulses[1:]:
-        if lv != last_level:
-            tones.append((last_level, acc + cur_dur))
-            acc = 0
-            last_level = lv
-        acc += dur
-        cur_level, cur_dur = lv, dur
-    tones.append((last_level, acc))
-    for level, dur in tones:
-        if dur < 0.5 * period:
-            continue                          # sub-bit / sync junk
-        n_bits = int(round(dur / period))
-        lvl = 1 if level else 0
-        for i in range(n_bits):
-            bits.append(lvl)
+    while True:
+        measured, pos = _calclag(hcs, pos)
+        if measured >= READER_THRESHOLD_T:
+            break                             # start bit found (0 tone)
+    byte = 0
+    for _ in range(8):
+        measured, pos = _calclag(hcs, pos)
+        byte = (byte << 1) | (1 if measured < READER_THRESHOLD_T else 0)
+    return byte, pos
+
+
+def decode_stream(pulses: List[Pulse]) -> bytes:
+    """Decode a well-formed tone stream into its framed bytes.
+
+    Models BYTEREAD/BYTEREAD2 over the whole tape: sync search (6 x $FF
+    then $00), then frames.  Stops when the waveform runs out.
+    """
+    hcs = half_cycles(pulses)
+    pos = 0
     out = bytearray()
-    for i in range(0, len(bits) - 8 - 2, -8):
-        byte = 0
-        for b in reversed(bits[i:i + 8]):
-            byte = (byte << 1) | b
-        out.append(byte)
+    while True:
+        try:
+            b, pos = read_byte_wave(hcs, pos)
+        except ValueError:
+            break
+        out.append(b)
     return bytes(out)
 
 
-def pulses_to_samples(pulses: List[Tuple[int, int]], rate: int = 44_100) -> bytes:
-    """Render a pulse train to a 16-bit mono sample buffer (WAV body)."""
-    total = sum(d for _l, d in pulses)
-    n = max(1, int(round(total / CLOCK_HZ * rate)))
-    samples = bytearray()
-    t = 0.0
-    v: int | None = None
-    prev_level = pulses[0][0] if pulses else 0
-    for lv, dur in pulses:
-        start_t = t
-        end_t = t + dur / CLOCK_HZ
-        cnt = max(0, int((end_t - start_t) * rate))
-        val = 0x4000 if lv else -0x4000
-        samples.extend(val.to_bytes(2, "little") * cnt)
-        t = end_t
-    return bytes(samples)
+def parse_file_block(pulses: List[Pulse]) -> Tuple[bytes, bytes]:
+    """Parse one CSAVE-format file: (name, data).
+
+    [sync] [6-byte name] [sync] [data ... until 10 consecutive $00].
+    """
+    stream = decode_stream(pulses)
+    sync_at = stream.find(b"\xff" * 6)
+    if sync_at < 0:
+        raise ValueError("no sync found")
+    i = stream.find(b"\x00", sync_at + 6)
+    if i < 0:
+        raise ValueError("sync tail missing")
+    name = stream[i + 1:i + 7]
+    j = stream.find(b"\xff" * 6, i + 7)
+    if j < 0:
+        raise ValueError("second sync missing")
+    k = j + stream[j:].find(b"\x00", 6) + 1   # after the second sync tail
+    rest = stream[k:]
+    end = rest.find(b"\x00" * END_ZEROS)
+    data = rest[:end] if end >= 0 else rest
+    return name, data
 
 
-__all__ = ["CLOCK_HZ", "BAUD", "T_BIT", "MARK_HALF_T", "SPACE_HALF_T", "SYNC_BYTES",
-           "MIN_SYNC", "bits_of", "encode", "decode", "pulses_to_samples"]
+# --------------------------------------------------------------------------
+# Tape deck: record $FC OUTs, play pulses into the EAR line
+# --------------------------------------------------------------------------
+
+class TapeDeck:
+    """Virtual cassette deck.
+
+    Record mode captures every port $FC write (level = bit 0 of the OUT
+    value) with its T-state stamp; the recorded waveform can then be played
+    into another machine's EAR line.  Play mode mounts a pulse list on the
+    bus; playback is armed by the first tape-port read, which is the
+    moment the ROM's CLOAD actually starts sampling (nothing else reads
+    $FC), so the tape starts when the machine "presses PLAY".
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self._events: List[Tuple[int, int]] = []   # (tstates, level)
+        self._last_level: Optional[int] = None
+
+    # ---- record ----------------------------------------------------------
+
+    def attach_recorder(self, machine) -> None:
+        """Capture every $FC write on `machine` into this deck."""
+        machine.bus.cassette_sink = lambda bus, lv: self.record(lv, bus.tstates)
+
+    def record(self, level: int, tstates: int) -> None:
+        level &= 1
+        if self._last_level is None:
+            self._events.append((tstates, level))
+            self._last_level = level
+        elif level != self._last_level:
+            self._events.append((tstates, level))
+            self._last_level = level
+
+    def recorded_pulses(self, end_zeros: int = END_ZEROS) -> List[Pulse]:
+        """Recorded waveform as (duration_T, level) pulses.
+
+        `end_zeros` framed $00 bytes are appended so a CLOAD playing this
+        recording terminates its data loop the way it would on a real tape
+        (where the next file's gap follows).
+        """
+        if not self._events:
+            return []
+        out: List[Pulse] = []
+        for i, (t, lv) in enumerate(self._events):
+            end = self._events[i + 1][0] if i + 1 < len(self._events) else t
+            out.append((end - t, lv))
+        for _ in range(end_zeros):
+            out.extend(byte_frame(0x00))
+        return out
+
+    # ---- play ------------------------------------------------------------
+
+    def play(self, machine, pulses: List[Pulse]) -> None:
+        """Mount `pulses` as the tape input of `machine`."""
+        machine.bus.set_tape_input(pulses)
+
+
+__all__ = [
+    "CLOCK_HZ", "HALF_T_ONE", "HALF_T_ZERO", "PERIOD_ONE", "PERIOD_ZERO",
+    "READER_THRESHOLD_T", "GAP_ZEROS", "SYNC_FF", "NAME_LEN", "END_ZEROS",
+    "Pulse", "bit_cell", "byte_frame", "sync_block", "gap_block",
+    "file_block", "half_cycles", "periods", "_calclag", "read_byte_wave",
+    "decode_stream", "parse_file_block", "TapeDeck",
+]

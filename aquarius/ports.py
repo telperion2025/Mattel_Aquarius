@@ -41,30 +41,40 @@ def is_keyboard_port(port: int) -> bool:
 
 
 def decode_port_in(bus, port: int) -> int:
-    """IN A,(C) decode -> value in A."""
+    """IN A,(C) decode -> value in A.
+
+    The Aquarius decodes I/O on the low address byte (A0-A7) [C]: the tape
+    routines use OUT/IN (C) with C=$FC while B holds working data, so the
+    16-bit port number on the bus is $xxFC, not $00FC.
+    """
     port &= 0xFFFF
     if is_keyboard_port(port):
         return bus.keyboard.scan_value((port >> 8) & 0xFF)
-    if port == CASSETTE_OUT_PORT:
+    p = port & 0xFF
+    if p == CASSETTE_OUT_PORT:
         # Read = cassette input (EAR); the speaker shares the port for OUT.
+        # The first tape read arms playback: this is the moment the ROM's
+        # tape routines start sampling (nothing else reads $FC).
+        bus.arm_tape()
         return bus.tape_level & 1
-    if port == VSYNC_PORT:
+    if p == VSYNC_PORT:
         # Read = vertical sync (D0).
         return bus.vsync_level & 1
-    if port == PRINTER_PORT:
+    if p == PRINTER_PORT:
         # Read = clear-to-send (D0).
         return getattr(bus, "printer_cts", 0xFF) & 1
-    if (port & 0xF0) == MINI_EXPANDER_BASE and port > 0x00FF:
+    if 0xF0 <= p <= 0xF7 and (port >> 8) != 0x00:
         # Mini Expander: AY-3-8910 register read / joystick read.
-        return bus.ay.read_reg(port - MINI_EXPANDER_BASE) if bus.ay is not None else 0xFF
+        return bus.ay.read_reg(p - MINI_EXPANDER_BASE) if bus.ay is not None else 0xFF
     return 0xFF                       # open bus
 
 
 def decode_port_out(bus, port: int, value: int) -> None:
-    """OUT (C),n decode."""
+    """OUT (C),n decode (low address byte only, as above)."""
     port &= 0xFFFF
     value &= 0xFF
-    if port == CASSETTE_OUT_PORT:
+    p = port & 0xFF
+    if p == CASSETTE_OUT_PORT:
         # Cassette/speaker output (D0); fire the audio/cassette sinks.
         bus.speaker_level = value & 1
         if bus.cassette_sink is not None:
@@ -72,19 +82,19 @@ def decode_port_out(bus, port: int, value: int) -> None:
         if bus.audio_sink is not None:
             bus.audio_sink(bus, port, value)
         return
-    if port == VSYNC_PORT:
+    if p == VSYNC_PORT:
         # CP/M memory mapper (D0, write); vsync is read-only here.
         return
-    if port == PRINTER_PORT:
+    if p == PRINTER_PORT:
         bus.printer_sink = bus.printer_sink if bus.printer_sink is not None else (lambda b, v: None)
         if bus.printer_sink is not None:
             bus.printer_sink(bus, value)
         return
-    if port == LOCK_OUT_PORT:
+    if p == LOCK_OUT_PORT:
         # Software-lock XOR pattern (D0-D7, write-only).
         bus.software_lock = value
         return
-    if (port & 0xF0) == MINI_EXPANDER_BASE and port > 0x00FF:
+    if 0xF0 <= p <= 0xF7 and (port >> 8) != 0x00:
         if bus.ay is not None:
             bus.ay.write_reg(port - MINI_EXPANDER_BASE, value)
         return
