@@ -341,7 +341,7 @@ def _enc(op: str, operands: List[str], labels: Dict[str, int], pc: int,
 
     def rel(s, base):
         v = imm16(s) - (base + 1)
-        if not -128 <= v <= 127:
+        if not size_only and not -128 <= v <= 127:
             raise AsmError("%s: jr out of range" % ctx)
         return v & 0xFF
 
