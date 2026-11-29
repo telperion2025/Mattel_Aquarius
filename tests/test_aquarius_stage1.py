@@ -115,17 +115,41 @@ class TestPorts(unittest.TestCase):
 
 
 class TestKeyboardScan(unittest.TestCase):
+    """RAW port semantics: the ROM complements the value itself (KEYCHK2:
+    in a,(c); cpl; and $3f), so a pressed key reads LOW (0) and idle rows
+    read HIGH (1)."""
+
     def test_scan_idle(self):
         km = aq_keyboard.KeyboardMatrix()
-        self.assertEqual(km.scan_value(0x00), 0)      # idle -> no keys down
+        self.assertEqual(km.scan_value(0x00), 0xFF)    # idle -> all rows high
 
     def test_scan_key_down(self):
         km = aq_keyboard.KeyboardMatrix()
-        km.key_down(0)                                # scan code 0 = col 0 row 0
+        km.key_down(0)                                # internal col 0, row 0
         v = km.scan_value(0x00)
-        self.assertEqual(v & 1, 1)                    # key down -> bit set
+        self.assertEqual(v & 1, 0)                    # key down -> bit LOW
+        self.assertEqual((v >> 1) & 1, 1)            # other rows stay high
         km.key_up(0)
-        self.assertEqual(km.scan_value(0x00), 0)
+        self.assertEqual(km.scan_value(0x00), 0xFF)
+
+    def test_scan_single_column_selects(self):
+        km = aq_keyboard.KeyboardMatrix()
+        km.key_down(aq_keyboard.SHIFT_KEY)           # ROM column 8, bit 4
+        # B=$7F scans ROM column 8 only: SHIFT reads LOW there...
+        v = km.scan_value(0x7F)
+        self.assertEqual((v >> 4) & 1, 0)
+        # ...and B=$FE (ROM column 1) does not see it.
+        self.assertEqual(km.scan_value(0xFE), 0xFF)
+
+    def test_host_map_matches_rom_tables(self):
+        # RETURN is ROM scan code 4 (natural table): column 1, row bit 3.
+        self.assertEqual(aq_keyboard.host_key_to_scans("\r"), (False, 7 * 6 + 3))
+        # 'P' is the shifted form of 'p' (scan code 10): same key, SHIFT held.
+        p_plain = aq_keyboard.host_key_to_scans("p")
+        p_shift = aq_keyboard.host_key_to_scans("P")
+        self.assertEqual(p_plain[1], p_shift[1])
+        self.assertFalse(p_plain[0])
+        self.assertTrue(p_shift[0])
 
 
 @unittest.skipUnless((ROOT / "decoded" / "roms" / "aq_s2.u2").exists(),
@@ -140,6 +164,55 @@ class TestBootAcceptance(unittest.TestCase):
         flat = "".join(chr(ch) if 32 <= ch < 127 else "." for row in cells for ch, _c in row)
         self.assertIn("BASIC", flat)
         self.assertIn("Press RETURN", flat)
+
+
+class TestStage2Acceptance(unittest.TestCase):
+    """Stage 2: splash -> BASIC transition via RETURN, then a typed line.
+
+    Everything goes through the real ROM keyboard scan / debounce /
+    decode chain: raw row bits at port $FF, ROM debounce (>=4 scans),
+    natural+shift decode tables, and the RET PE fix in z80/core.py.
+    """
+
+    ROM_VARIANT = "s1"
+    BASIC_ROM = "aq.u2"
+
+    def _boot(self):
+        rom = decoded(self.BASIC_ROM)
+        chargen = decoded("aq2.u5")
+        m = AquariusMachine(rom, chargen)
+        m.run(90)                       # splash settles
+        return m
+
+    def _rows(self, m):
+        return ["".join(chr(c) if 32 <= c < 127 else "."
+                        for c, _ in row) for row in frame_cells(m.bus)]
+
+    def test_return_enters_basic(self):
+        m = self._boot()
+        kb = m.bus.keyboard
+        kb.key_down(45)                  # RETURN = internal index 45
+        m.run(12)
+        kb.key_up(45)
+        m.run(30)
+        flat = "\n".join(self._rows(m))
+        self.assertIn("Copyright", flat)
+        self.assertIn("Ok", flat)
+
+    def test_typed_print_2_plus_2(self):
+        m = self._boot()
+        kb = m.bus.keyboard
+        kb.key_down(45); m.run(12); kb.key_up(45); m.run(30)
+
+        def type_char(ch):
+            kb.press(ch); m.run(14); kb.release(ch); m.run(14)
+
+        for ch in "PRINT 2+2":
+            type_char(ch)
+        kb.press("\r"); m.run(14); kb.release("\r"); m.run(30)
+        flat = "\n".join(self._rows(m))
+        self.assertIn("PRINT 2+2", flat)     # echo of the typed line
+        self.assertIn("4", flat)             # evaluated result
 
 
 if __name__ == "__main__":
