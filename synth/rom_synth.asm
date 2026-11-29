@@ -304,21 +304,10 @@ dld_name:
     jr nz,dld_try          ; wrong file: keep hunting
     inc hl
     djnz dld_name
-    ; name matched
-    ld hl,foundmsg
-    call prstr
-    ld hl,TAPENAME
-    ld b,$06
-dld_show:
-    ld a,(hl)
-    push hl
-    push bc
-    call putc               ; putc clobbers HL and BC [C]
-    pop bc
-    pop hl
-    inc hl
-    djnz dld_show
-    call newline
+    ; name matched -- no printing here: the tape keeps running and any
+    ; screen output costs thousands of T, which slips the cell framing
+    ; one bit late (observed 2026-11-29).  All messages print after the
+    ; data phase so reading stays continuous. [C 2026-11-29]
     call hunt_sync          ; second sync between name and data
     ld hl,DATAST
     ld bc,DATALEN
@@ -336,6 +325,23 @@ dld_data:
     ld a,b
     or c
     jr nz,dld_data
+    ld hl,foundmsg
+    call prstr
+    ld hl,TAPENAME
+    ld b,$06
+dld_show:
+    ld a,(hl)
+    or a
+    jr z,dld_shown         ; typed names cannot contain $00: stop at padding [C]
+    push hl
+    push bc
+    call putc               ; putc clobbers HL and BC [C]
+    pop bc
+    pop hl
+    inc hl
+    djnz dld_show
+dld_shown:
+    call newline
     ret
 
 badcmd:
@@ -408,14 +414,16 @@ rh_loop:
     call rdnib
     jr c,rh_done
     ld c,a
+    push bc                 ; save the digit count: B must be 0 for add hl,bc [C 2026-11-29]
     ld b,$00
     add hl,hl
     add hl,hl
     add hl,hl
     add hl,hl
     add hl,bc
+    pop bc                  ; restore the digit count [C 2026-11-29]
     inc de
-    djnz rh_loop
+    djnz rh_loop            ; count down properly: exactly 4 (or 2) digits [C 2026-11-29]
 rh_done:
     ret
 
@@ -753,6 +761,7 @@ whd:
     ret
 
 wbit:                       ; A = 0 or 1: four half-cycles 0,1,0,1
+    push bc                 ; whalf uses B as its delay counter [C 2026-11-29]
     push af
     ld d,$a0                ; 160 counts ~ 2080 T: 0-bit half
     or a
@@ -772,6 +781,7 @@ wb1:
     out ($fc),a
     call whalf
     pop af
+    pop bc                   ; restore caller's counter [C 2026-11-29]
     ret
 
 wbyte:                      ; A = byte: start 0, 8 bits MSB first, 2 stop 1s
