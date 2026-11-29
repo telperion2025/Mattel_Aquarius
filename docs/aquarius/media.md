@@ -105,3 +105,10 @@ expected and required, for two purposes:
 This doctrine changes nothing about distribution: media is never
 committed or distributed, only supplied locally by whoever runs the
 tests. The synthetic ROM is the freely distributable outcome.
+
+## Test media inventory
+
+A full census of locateable game/software images (commercial TOSEC
+corpus, modern homebrew, BIOS variants), with source items, md5s and
+the format-to-test-path map, is in
+`docs/aquarius/test-media-inventory.md`.
