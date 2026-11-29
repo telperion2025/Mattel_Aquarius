@@ -34,6 +34,10 @@ SYSTEM_RAM = 0x3800            # BASIC/system variables, 256 B       [C]
 USER_RAM = 0x3900              # user RAM upward                      [C]
 CART_BASE = 0xC000             # 16 KB cartridge slot                 [C]
 EXP_BASE = 0x4000              # Mini Expander RAM packs             [C]
+LANG_BASE = 0xA000             # [C 2026-11-29] Stage 10: 8 KB language
+                               # bank (second cartridge window) for the
+                               # 16 KB synthetic product's BASIC half
+LANG_SIZE = 0x2000             # 8 KB                                  [C]
 
 TEXT_COLS = 40                 # 40x24 text                              [C]
 TEXT_ROWS = 24
@@ -58,7 +62,8 @@ class AquariusBus:
     def __init__(self, rom_basic: bytes = None, chargen: bytes = None,
                  ram_pack_kb: int = 0, cart: Optional[bytes] = None,
                  mini_expander: bool = False,
-                 no_rom: bool = False) -> None:
+                 no_rom: bool = False,
+                 lang_rom: Optional[bytes] = None) -> None:
         # [C] 2026-11-29 (Stage 8): no_rom=True builds the documented
         # "no ROM" shell machine (design-spec §8 TBD #4): ROM and
         # chargen images absent, ROM region reads the floating bus
@@ -81,6 +86,14 @@ class AquariusBus:
             raise ValueError("ram_pack_kb must be one of 0, 16, 32, 48")
         self.rom_basic = bytes(rom_basic)
         self.chargen = bytes(chargen)
+        # [C 2026-11-29] Stage 10: optional 8 KB language bank at
+        # $A000-$BFFF (the machine's second cartridge window).  Holds the
+        # BASIC half of the 16 KB synthetic product; read-only like any ROM.
+        if lang_rom is not None and len(lang_rom) != LANG_SIZE:
+            raise ValueError(
+                f"language ROM image must be exactly {LANG_SIZE} bytes, "
+                f"got {len(lang_rom)}")
+        self.lang_rom = bytes(lang_rom) if lang_rom is not None else None
         self.ram_pack_kb = ram_pack_kb
         self.ram = bytearray(RAM_SIZE)          # $3000-$3FFF, 4 KB stock
         # Expansion RAM is modelled as 16 KB packs, matching the real 16K
@@ -178,6 +191,16 @@ class AquariusBus:
             return self.chargen[addr - CHARGEN_BASE]
         if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
             return self.ram[addr - RAM_BASE]
+        # [C 2026-11-29] Stage 10: language bank (16 KB synth product's
+        # BASIC half) in the second cartridge window, $A000-$BFFF; must be
+        # tested before the $4000-$BFFF expansion window (it sits inside
+        # that range).  It only overrides anything when a language ROM is
+        # actually mounted; without one the window keeps its stock
+        # behaviour (open bus / expansion RAM), so the 32/48 KB pack
+        # mappings are unchanged.  The $C000 cartridge slot is unaffected.
+        if (self.lang_rom is not None
+                and LANG_BASE <= addr < LANG_BASE + LANG_SIZE):
+            return self.lang_rom[addr - LANG_BASE]
         if EXP_BASE <= addr < CART_BASE:                 # expansion RAM
             return self._exp_read(addr)
         if CART_BASE <= addr < 0x10000:                  # cartridge slot
@@ -197,6 +220,12 @@ class AquariusBus:
             return
         if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
             self.ram[addr - RAM_BASE] = value
+            return
+        # [C 2026-11-29] Stage 10: language ROM is read-only, but only
+        # when one is mounted; without it writes fall through to the
+        # stock expansion-window behaviour
+        if (self.lang_rom is not None
+                and LANG_BASE <= addr < LANG_BASE + LANG_SIZE):
             return
         if EXP_BASE <= addr < CART_BASE:                 # expansion RAM
             self._exp_write(addr, value)
