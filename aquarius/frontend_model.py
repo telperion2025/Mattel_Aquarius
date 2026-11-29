@@ -28,6 +28,11 @@ from .video import TEXT_COLS, TEXT_ROWS, frame_buffer, frame_buffer_colour
 
 RAM_PACK_CHOICES = (0, 16, 32, 48)
 
+# Default md5 manifest lives with the repo's docs (module-relative, so
+# it resolves regardless of where the ROM directory is).
+_DEFAULT_MANIFEST = pathlib.Path(__file__).resolve().parent.parent / \
+    "docs" / "aquarius" / "manifest.md5"
+
 
 def verify_md5(data: bytes, expected: str) -> bool:
     return hashlib.md5(data).hexdigest() == expected.lower()
@@ -42,7 +47,14 @@ class AquariusApp:
 
     def __init__(self, rom_basic: bytes, chargen: bytes,
                  ram_pack_kb: int = 0, cart: bytes = None,
-                 mini_expander: bool = False) -> None:
+                 mini_expander: bool = False,
+                 no_rom: bool = False) -> None:
+        # [C] Stage 8 (design-spec §8 TBD #4): with no_rom=True the app
+        # runs the documented no-ROM shell -- a real machine model
+        # (floating bus, pc pinned at $38) plus an emulator-side banner
+        # drawn directly into text RAM, NOT via any ROM.  Loading ROMs
+        # later (reconfigure_roms) turns it into a normal machine.
+        self.no_rom = no_rom
         self.rom_basic = rom_basic
         self.chargen = chargen
         self.ram_pack_kb = ram_pack_kb
@@ -66,7 +78,7 @@ class AquariusApp:
         """
         rom_dir = pathlib.Path(rom_dir)
         if manifest is None:
-            manifest = rom_dir.parent / "docs" / "aquarius" / "manifest.md5"
+            manifest = _DEFAULT_MANIFEST
         expected = {}
         for line in pathlib.Path(manifest).read_text().splitlines():
             parts = line.split()
@@ -91,9 +103,63 @@ class AquariusApp:
     def reset(self) -> None:
         self.machine = AquariusMachine(
             self.rom_basic, self.chargen, ram_pack_kb=self.ram_pack_kb,
-            cart=self.cart, mini_expander=self.mini_expander)
+            cart=self.cart, mini_expander=self.mini_expander,
+            no_rom=self.no_rom)
         self.deck = TapeDeck()
         self.deck.attach_recorder(self.machine)
+        if self.no_rom:
+            self._draw_shell_banner()
+
+    def _draw_shell_banner(self) -> None:
+        """Emulator-side banner for the no-ROM shell (documented: this is
+        not machine behaviour -- it is written straight into text RAM by
+        the emulator, since there is no ROM to render anything)."""
+        bus = self.machine.bus
+        lines = (
+            "NO ROM IMAGE LOADED",
+            "",
+            "Use File > Load ROM directory",
+            "to load and verify the decoded",
+            "ROM set (aq.u2 / aq2.u5).",
+            "",
+            "Machine model: floating bus,",
+            "CPU pc pinned at $0038.",
+        )
+        screen, colour = 0x3000, 0x3400
+        for i in range(960):
+            bus.write(colour + i, 0x06)            # black on cyan
+        top = 8
+        for r, line in enumerate(lines):
+            c0 = (40 - len(line)) // 2
+            for i, ch in enumerate(line):
+                bus.write(screen + (top + r) * 40 + c0 + i, ord(ch))
+
+    def reconfigure_roms(self, rom_dir, manifest=None) -> None:
+        """Load + verify a ROM set at runtime; leaves shell mode."""
+        rom_dir = pathlib.Path(rom_dir)
+        if manifest is None:
+            manifest = _DEFAULT_MANIFEST
+        expected = {}
+        for line in pathlib.Path(manifest).read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                expected[pathlib.Path(parts[1]).name] = parts[0]
+        for name in ("aq.u2", "aq2.u5"):
+            p = rom_dir / name
+            if not p.exists():
+                raise RomError(f"missing ROM image: {p}")
+            data = p.read_bytes()
+            want = expected.get(name)
+            if want and not verify_md5(data, want):
+                raise RomError(
+                    f"{name}: md5 {hashlib.md5(data).hexdigest()} does not "
+                    f"match manifest {want}")
+            if name == "aq.u2":
+                self.rom_basic = data
+            else:
+                self.chargen = data
+        self.no_rom = False
+        self.reset()
 
     def mount_cart(self, cart: bytes) -> None:
         self.cart = bytes(cart) if cart is not None else None

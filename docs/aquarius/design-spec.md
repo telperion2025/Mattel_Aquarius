@@ -140,6 +140,8 @@ The $FF XOR scrambler matters for cartridge games: pattern generated from cartri
 - **Headless harness**: scripted runs, SVG/PNG frame captures, tape round-trips â the Gorillas/Rogue pipeline reuse.
 - ROM never committed; loader verifies user-supplied ROM by hash and falls back to a documented "no ROM" shell [TBD #4: pin the MD5 once Andrew supplies the dump].
 
+[C] 2026-11-29, closed in Stage 8 (docs/aquarius/stage-8.md): the MD5s were pinned long since (docs/aquarius/manifest.md5) and the shell now exists as specified -- a real machine model (floating bus 0xFF, pc pinned at $38) with an emulator-side banner, and ROMs load + verify at runtime via File > Load ROM directory.
+
 ## 9. Shakedown ladder (house style)
 
 - **Phase 0 â Core + memory map**: Z80 core over the Aquarius map, ROM boots to `READY`/BASIC prompt. Acceptance: boot screenshot matches reference.
