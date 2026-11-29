@@ -125,6 +125,8 @@ docs/           # this spec, plus phase notes
 
 The $FF XOR scrambler matters for cartridge games: pattern generated from cartridge data on boot [C]. v1 implements the XOR behaviour on the external (cart) bus path; pattern-generation-from-cart-ROM acceptance deferred to a real cart image test [TBD #3].
 
+[C] 2026-11-29: TBD #3 closed in Stage 4. The pattern is the per-cart key the ROM derives at boot from the cart's own $E003–$E00F header checksum (XROMCHK signature, then weighted checksum XOR'd with $E00F); the header window stays plain, the rest of the cart is XOR-scrambled with the key. Verified live against Night Stalker (key $86) and TRON: Deadly Discs (key $3A) — see docs/aquarius/stage-4.md.
+
 ## 8. Frontends
 
 - **tkinter primary** (house standard, per the Ace): ROM verify on load, RAM-pack sizes (4/20/52 KB), Mini Expander toggle, cart slot mount, tape deck with auto-play, state snapshots, screenshots, pause/turbo, Monitor window (memory/registers/disassembly).
