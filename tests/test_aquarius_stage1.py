@@ -25,6 +25,10 @@ from aquarius.video import TEXT_COLS, TEXT_ROWS, frame_cells, frame_bytes
 from aquarius import keyboard as aq_keyboard
 
 
+HAVE_ROMS = ((ROOT / "decoded" / "roms" / "aq.u2").exists() and
+             (ROOT / "decoded" / "roms" / "aq2.u5").exists())
+
+
 def decoded(name: str) -> bytes:
     return (ROOT / "decoded" / "roms" / name).read_bytes()
 
@@ -261,6 +265,7 @@ class TestBootAcceptance(unittest.TestCase):
         self.assertIn("Press RETURN", flat)
 
 
+@unittest.skipUnless(HAVE_ROMS, "user-supplied ROMs not present")
 class TestStage2Acceptance(unittest.TestCase):
     """Stage 2: splash -> BASIC transition via RETURN, then a typed line.
 
@@ -305,9 +310,11 @@ class TestStage2Acceptance(unittest.TestCase):
         for ch in "PRINT 2+2":
             type_char(ch)
         kb.press("\r"); m.run(14); kb.release("\r"); m.run(30)
-        flat = "\n".join(self._rows(m))
-        self.assertIn("PRINT 2+2", flat)     # echo of the typed line
-        self.assertIn("4", flat)             # evaluated result
+        rows = self._rows(m)
+        echo = next(i for i, row in enumerate(rows) if "PRINT 2+2" in row)
+        result = next(row.strip() for row in rows[echo + 1:] if row.strip())
+        self.assertEqual(result, "4")        # the evaluated line itself
+        self.assertIn("Ok", "\n".join(rows[echo + 1:]))
 
 
 if __name__ == "__main__":

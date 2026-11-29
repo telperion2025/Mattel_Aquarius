@@ -23,10 +23,11 @@ if str(ROOT) not in sys.path:
 
 from aquarius.caq import build_caq, caq_pulses, parse_caq
 from aquarius.disasm import disasm, disasm_one
-from aquarius.png import grey_png, rgb_png
+from aquarius.png import grey_png, palette_png, rgb_png
 
 ROMS = ROOT / "decoded" / "roms"
-HAVE_ROMS = (ROMS / "aq.u2").exists()
+HAVE_ROMS = ((ROMS / "aq.u2").exists() and
+             (ROMS / "aq2.u5").exists())
 
 
 class TestCaq(unittest.TestCase):
@@ -83,6 +84,18 @@ class TestPng(unittest.TestCase):
         w, h, depth, ctype, raw = self._decode(png)
         self.assertEqual((w, h, ctype), (2, 1, 2))
         self.assertEqual(raw, b"\x00\xff\x00\x00\x00\xff\x00")
+
+    def test_palette_png_chunk_order(self):
+        png = palette_png(2, 1, bytes((0, 1)), [(0, 0, 0), (255, 0, 0)])
+        tags, i = [], 8
+        while i < len(png):
+            ln, tag = struct.unpack(">I4s", png[i:i + 8])
+            tags.append(tag)
+            i += 12 + ln
+        self.assertEqual(tags, [b"IHDR", b"PLTE", b"IDAT", b"IEND"])
+        w, h, depth, ctype, raw = self._decode(png)
+        self.assertEqual((w, h, depth, ctype), (2, 1, 8, 3))
+        self.assertEqual(raw, b"\x00\x00\x01")
 
 
 class TestDisasm(unittest.TestCase):
@@ -208,6 +221,27 @@ class TestFrontendModel(unittest.TestCase):
             (d / "aq2.u5").write_bytes((ROMS / "aq2.u5").read_bytes())
             with self.assertRaises(RomError):
                 AquariusApp.from_directory(d)
+
+    def test_from_directory_s2_variant(self):
+        from aquarius.frontend_model import AquariusApp
+        if not (ROMS / "aq_s2.u2").exists():
+            self.skipTest("S2 ROM not supplied")
+        app = AquariusApp.from_directory(ROMS, rom_variant="s2")
+        self.assertEqual(app.rom_basic, (ROMS / "aq_s2.u2").read_bytes())
+        self.assertEqual(app.rom_variant, "s2")
+
+    def test_from_directory_rejects_bad_variant(self):
+        from aquarius.frontend_model import AquariusApp
+        with self.assertRaises(ValueError):
+            AquariusApp.from_directory(ROMS, rom_variant="bogus")
+
+    def test_reconfigure_roms_s2_variant(self):
+        if not (ROMS / "aq_s2.u2").exists():
+            self.skipTest("S2 ROM not supplied")
+        app = self._app()
+        app.reconfigure_roms(ROMS, rom_variant="s2")
+        self.assertEqual(app.rom_variant, "s2")
+        self.assertEqual(app.rom_basic, (ROMS / "aq_s2.u2").read_bytes())
 
     def test_boot_and_screenshot(self):
         app = self._app()

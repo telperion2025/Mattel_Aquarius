@@ -11,7 +11,9 @@ episode 2, and a candidate Rogue port platform.
   `docs/aquarius/media.md`
 - MD5 verification manifest: `docs/aquarius/manifest.md5`
 - Testing guide: `docs/aquarius/testing.md` (suite map, timing
-  expectations, the manual tkinter pass checklist)
+  expectations, optional ZEXALL runner, the manual tkinter pass checklist)
+- CI: `.github/workflows/tests.yml` runs the unittest suite on Python
+  3.12 and 3.13
 
 ROMs, cartridge dumps, and tape images are **not distributed with this
 repository**. Supply your own `aq.u2` + `aq2.u5` (and any cartridges/tapes)

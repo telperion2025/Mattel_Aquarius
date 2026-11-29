@@ -262,11 +262,12 @@ def main(argv=None) -> int:
     parser.add_argument("--ram-pack", type=int, default=0,
                         choices=RAM_PACK_CHOICES)
     parser.add_argument("--mini-expander", action="store_true")
+    parser.add_argument("--rom-variant", choices=("s1", "s2"), default="s1")
     args = parser.parse_args(argv)
     try:
         app = AquariusApp.from_directory(
             args.rom_dir, ram_pack_kb=args.ram_pack,
-            mini_expander=args.mini_expander)
+            mini_expander=args.mini_expander, rom_variant=args.rom_variant)
     except (RomError, FileNotFoundError) as e:
         # [C] Stage 8 (design-spec §8 TBD #4): fall back to the
         # documented no-ROM shell instead of refusing to start; ROMs

@@ -14,17 +14,22 @@ def _chunk(tag: bytes, data: bytes) -> bytes:
             struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF))
 
 
-def _encode(width: int, height: int, rows, color_type: int) -> bytes:
+def _encode(width: int, height: int, rows, color_type: int,
+            palette: bytes = None) -> bytes:
     """rows: iterable of `height` scanlines, each a packed pixel row
     (1 byte/pixel grey, 3 bytes/pixel RGB), WITHOUT the PNG filter byte.
+    `palette` (PLTE payload) is inserted before IDAT for indexed images.
     """
     raw = bytearray()
     for row in rows:
         raw.append(0)                      # filter type 0 (None)
         raw += row
     ihdr = struct.pack(">IIBBBBB", width, height, 8, color_type, 0, 0, 0)
-    return (b"\x89PNG\r\n\x1a\n" +
-            _chunk(b"IHDR", ihdr) +
+    out = (b"\x89PNG\r\n\x1a\n" +
+           _chunk(b"IHDR", ihdr))
+    if palette is not None:
+        out += _chunk(b"PLTE", palette)
+    return (out +
             _chunk(b"IDAT", zlib.compress(bytes(raw), 9)) +
             _chunk(b"IEND", b""))
 
@@ -52,8 +57,7 @@ def palette_png(width: int, height: int, indices: bytes, palette) -> bytes:
     for r, g, b in palette:
         pal += bytes((r & 0xFF, g & 0xFF, b & 0xFF))
     rows = (indices[y * width:(y + 1) * width] for y in range(height))
-    return (_encode(width, height, rows, 3)[:-12] +
-            _chunk(b"PLTE", bytes(pal)) + _chunk(b"IEND", b""))
+    return _encode(width, height, rows, 3, palette=bytes(pal))
 
 
 __all__ = ["grey_png", "rgb_png", "palette_png"]
