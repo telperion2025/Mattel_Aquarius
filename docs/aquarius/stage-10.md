@@ -126,16 +126,91 @@ ROM (basic-format.md table has the verified entries; each unverified
 entry gets a probe line).
 10A-2 detokenizer + `tools/caq_list.py`; tests on oracle captures.
 10B-1 TOSEC loader-tape header decoded; ML block map documented.
+(DONE [C 2026-11-29], see "10B-1 findings"; done against the real S2
+ROM, tests in tests/test_stage10_tapes.py.)
 10B-2 monitor BLOAD/CALL; one title boots.
 10C-1 expression evaluator + PRINT/LET in the extended ROM.
 10C-2 control flow (GOTO/IF/FOR), line editor, LIST/NEW/RUN.
 10C-3 tape in the token format; oracle round-trip gate.
 10C-4 Tier 1 completion; magazine-listing gate.
 
+## 10B-1 findings [C 2026-11-29]
+
+Empirically pinned against the S2 ROM running in our emulator, using
+the TOSEC N-Vaders two-tape set (Add On Electronics, 1983) as the
+specimen. Committed tests: `tests/test_stage10_tapes.py` (media-gated).
+
+**Tape 1 (loader tape) is a standard CAQ** holding a tokenized BASIC
+loader: [sync][6-char name][sync][89-byte program]. The N-Vaders
+loader is seven lines: `5 U=0`, `10 X=0`, `20 DIM A(1304)`,
+`30 CLOAD*A`, `40 POKE 14340,PEEK(14552)+7`, `50 POKE 14341,PEEK(14553)`,
+`60 X=USR(0)`. So the game load path is: the DIM reserves the array
+(1305 elements x 4 bytes = 5220 bytes, write area $3977-$4DDB),
+CLOAD*A fills it from tape 2, the POKEs set the USR vector at $3804
+from the ROM's own $38D8/$38D9 pointer, and X=USR(0) jumps in.
+
+**The games need a RAM pack.** On the stock 4 KB machine `DIM A(1304)`
+raises ?OM in line 20; an AquariusMachine with ram_pack_kb=16 runs
+the chain to completion. (So our emulator's expansion RAM packs are
+now exercised by real titles, not just synthetic tests.)
+
+**Tape 2 (code tape) breaks the CSAVE framing.** The whole file has
+exactly ONE sync; then the 6-byte name `######`, then FIVE $00 bytes
+(not ten), then raw machine code with no second sync. 5254 bytes
+total. The CLOAD* path ($0c63: the CLOAD token followed by the `*`
+operator token) goes TAPELD1 (Press <PLAY>) -> BYTEREAD sync ->
+an inline search for SIX '#' bytes -> a fixed-length fill of the
+DIM'd array until HL==DE. Consequences:
+
+* No "Found:" print on this path, hence no re-entry phase race (see
+  Open issues); termination is by array bound, NOT the 10-zero rule.
+* The data starts with an in-memory copy bootstrap: `LD HL,($38D8)`,
+  a length fixup, then `LD DE,$39B0; LDIR`, i.e. the loaded block
+  relocates itself into the expansion RAM before running.
+* The TOSEC capture is short of the array bound (the real tape
+  continued past the capture cut): the read still needs ~57-142 more
+  bytes. Harness pads ~320 zero byte-frames after the file. The full
+  CLOAD*A read takes ~5000-6000 frames (~65 s wall).
+* The TOSEC CAQ captures also lack the trailing 10-zero terminator
+  that a CSAVE file has (stripped by the capture), so tape-1
+  synthesizing likewise pads 10 zero byte-frames.
+
+**Acceptance:** the full authentic chain (CLOAD the loader, RUN,
+CLOAD*A the code tape, X=USR(0)) boots N-Vaders to its title screen
+("N-VADERS", ". 1983 ADD ON ELECTRONICS LTD") through the real S2
+ROM. Stage 10B gate 5 is met on the real-ROM side; the synthetic-ROM
+side (our monitor BLOAD/CALL) remains for 10B-2.
+
+## Open issues
+
+**CLOAD second-sync re-entry phase race (fidelity hunt).** BASIC-file
+CLOAD with a 5-6 character tape name WEDGES in the second-sync
+re-entry after printing "Found: <name>": the first sync byte decodes
+$FF, then every byte reads $7F (the start bit is measured as a data
+bit; a false-lock at stop->start boundary pairs). Names of 4
+characters or fewer load fine. This happens for our synthesized
+waveform AND for the ROM's own CSAVE->CLOAD round trip, so it is not
+a waveform-generation bug. The mechanism, read from the S1
+disassembly (interface documentation): ST_CLOAD ($1c39) reads the
+6-byte name, does the RAM compare, prints "Found: " (PSKIPFND $1d0d),
+then $1d51 calls BYTEREAD ($1bce), which re-enters mid-stream via
+BYTEREAD2/CALCLAG ($1b4d/$1b62; count loops ~36T/iter, cp $49 ~ 2628T
+threshold). The wedge is invariant under pre-RETURN timing shifts
+(0-50000 T tested) and whole-frame shifts. A full base-opcode T audit
+against canonical Z80 timing found NO emulator timing bugs. Open
+suspects: interrupt-acceptance T, VRAM contention/waits, DD/FD prefix
+timing, or genuine hardware flakiness beaten by user retries.
+Workarounds in use: patch CAQ names to <=4 chars (the committed
+full-chain test does this), and prefer the CLOAD* path, which has no
+print and no race. BYTEREAD quirk noted while probing: any $00 byte
+read at any point completes the sync search (the 6-x$FF count is not
+actually required). `tests/test_stage10_tapes.py` characterizes the
+wedge (pc parked in $1b4d-$1b90, no Ok) as a regression marker until
+the hunt resolves it.
+
 ## Open decisions [TBD]
 
 - Exact S1 vs S2 token differences (pin before claiming S1 support).
-- TOSEC ML block structure and load addresses (10B-1).
 - Float format confirmation (MBF) and rounding behaviour fidelity.
 - Whether our dialect gets its own tape name extension marker.
 - Emulator ROM-size plumbing details (frontend wiring for a second

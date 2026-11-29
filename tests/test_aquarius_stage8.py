@@ -63,7 +63,17 @@ class TestNoRomShell(unittest.TestCase):
         self.assertGreater(colour.count(0x06), 900)
 
     def test_shell_recovers_with_verified_roms(self):
+        import hashlib
         from aquarius.frontend_model import AquariusApp
+        # [C 2026-11-29] reconfigure_roms verifies aq.u2 against the
+        # manifest; skip when only the MAME-variant dump is present.
+        manifest_md5 = None
+        for ln in (ROOT / "docs" / "aquarius" /
+                   "manifest.md5").read_text().splitlines():
+            if ln.endswith("resources/roms/aq.u2"):
+                manifest_md5 = ln.split()[0]
+        if hashlib.md5((ROMS / "aq.u2").read_bytes()).hexdigest() != manifest_md5:
+            self.skipTest("aq.u2 does not match manifest (MAME variant?)")
         app = AquariusApp(None, None, no_rom=True)
         app.reconfigure_roms(ROMS)          # default manifest is module-relative
         self.assertFalse(app.no_rom)
