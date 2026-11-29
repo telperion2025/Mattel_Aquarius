@@ -63,26 +63,48 @@ Verified single-byte tokens:
 | $91 | LPRINT | $A6 | NOT |
 | $92 | COPY | $A7 | STEP |
 | $93 | DEF | $AB | / |
-| $94 | POKE | $DE | ^ |
+| $94 | POKE | $AC | ^ |
 
-Operators: `+` $A8, `-` $A9, `*` $AA, `/` $AB, `^` $DE (per
-disassembly; verify at implementation time), `=` $B0, `<` $B1, `>` $AF.
+Operators (all empirically verified 2026-11-29 [C]): `+` $A8, `-` $A9,
+`*` $AA, `/` $AB, `^` $AC, `=` $B0, `<` $B1, `>` $AF, `AND` $AD,
+`OR` $AE.
 Comparisons are **token pairs**: `<=` $B1$B0, `>=` $AF$B0, `<>` $B1$AF,
 `= <$>` single $B0 (verified all five).
-`AND`/`OR` sit between the arithmetic operators and the functions
-(disassembly table position; exact bytes to pin during implementation).
+Millar's disassembly annotation `$DE` for `^`, and his note that
+`$BC-$BE` are comparison slots, are wrong: `$BC-$BE` are the EXP/COS/
+SIN function slots and `^` is $AC. Empirical capture wins.
 
 Functions, continuing the keyword-table order:
 `SGN $B2, INT $B3, ABS $B4, USR $B5, FRE $B6, LPOS $B7, POS $B8,
 SQR $B9, RND $BA, LOG $BB, EXP $BC, COS $BD, SIN $BE, TAN $BF,
 ATN $C0, PEEK $C1, LEN $C2, STR$ $C3, VAL $C4, ASC $C5, CHR$ $C6,
 LEFT$ $C7, RIGHT$ $C8, MID$ $C9, POINT $CA`.
-Verified empirically: RND $BA, LEN $C2, CHR$ $C6; the rest fit the
-table order without gaps and match the S1 keyword table (same Microsoft
-code lineage). Implementation must pin each one before relying on it.
+All 75 token bytes $80-$CA are verified empirically 2026-11-29 [C]
+against the S2 oracle: every statement keyword, TAB(/TO/FN/SPC(/
+INKEY$/THEN/NOT/STEP, all eleven operators, and all 25 functions,
+captured as actual CSAVE bytes through our emulator's cassette deck.
+The complete pinned table lives in `synth/tokens.py` (TOKENS dict,
+75 entries) and is regression-pinned by `tests/test_stage10_tokens.py`
+against the oracle-captured probe program. The S1 keyword table has the
+same order for everything spot-checked so far (same Microsoft lineage);
+S1 support still needs its own capture pass before the loader claims it.
 
 Anything not in the table stays as literal ASCII (variable names,
 string contents, digits, spaces, parentheses, commas, quotes).
+REM and quoting rules (verified 2026-11-29 [C]): everything after the
+REM token ($8E) is stored verbatim to end of line (no further
+tokenizing); quoted string contents are likewise stored verbatim.
+"FNA" tokenizes as the FN token ($A2) followed by literal "A".
+
+## End-of-tape quirk
+
+The standard file format's 10-zero gap detection strips the final
+line's $00 terminator from a captured block: a real CSAVE-captured
+program's LAST line body runs to the end of the block with no
+terminator byte. Walkers therefore accept a final line without $00
+(`synth/tokens.py: walk_program`, `tools/caq_list.py`); the last-line
+link still points at the end-of-program sentinel position, so the walk
+is unambiguous.
 
 ## Open items for implementation time
 
@@ -90,10 +112,6 @@ string contents, digits, spaces, parentheses, commas, quotes).
   pinned against S2. The S1 keyword table (disassembly) has the same
   order for everything verified so far; S1 must be re-verified with
   locally supplied media before the loader claims S1 support.
-- Exact `AND`/`OR` bytes; `$BC-$BE` in the disassembly annotation
-  (Millar guessed "comparisons"; empirically they are the EXP/COS/SIN
-  function slots, and his operator-ordering note is also wrong -
-  empirical wins).
 - The in-memory (non-tape) program layout: link addresses assume RAM
   base $39xx; confirm the exact program-area start for both ROMs.
 
