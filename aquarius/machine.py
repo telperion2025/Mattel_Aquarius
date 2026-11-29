@@ -2,20 +2,15 @@
 
 Ties the shared Z80 core to the Aquarius bus with a T-state scheduler.
 
-Hardware constants [C / TBD]:
+Hardware constants [C]:
 
-    * Z80A at 3.5 MHz (NTSC machine; MAME's aquarius driver and the
-      ArcadeDB machine page both state 3.5 MHz)      [C, corrected 2026-11-29
-      from an earlier 4 MHz assumption]
-    * NTSC field rate 60 Hz (the Aquarius is a US/NTSC machine; vsync
-      window ~2.8 ms)                               [C, corrected 2026-11-29
-      from an earlier PAL/50 Hz assumption]
-    * frame = 3.5 MHz / 60 Hz = 58333 T-states
+    * Z80A at 3.579545 MHz (7.15909 MHz master crystal / 2, per MAME)
+    * NTSC frame 458 x 262 at 59.6611 Hz; vsync window ~2.8 ms
+    * frame = 59,998 T-states
 
 Stage 1 behaviour: one maskable video interrupt pulse per frame (IM1, vector
-$0038), the pattern the Ace machine adopted after its ROM was verified; the
-Aquarius BASIC boot still has to prove whether its ROM depends on INT
-(the scheduler exposes the switch for that test).
+$0038); the Aquarius BASIC boot still has to prove whether its ROM depends on
+INT (the scheduler exposes the switch for that test).
 
 Acceptance (hand-off Stage 1): run 1M cycles, decode the text layer,
 assert the boot banner text.
@@ -97,7 +92,7 @@ class AquariusMachine:
         cpu.int_line = False
 
     def run_frame(self) -> None:
-        """Advance the machine by one NTSC frame (58333 T-states).
+        """Advance the machine by one NTSC frame (59,998 T-states).
 
         Issues the single video interrupt pulse first; the CPU accepts it
         at the next instruction boundary where iff1 allows.

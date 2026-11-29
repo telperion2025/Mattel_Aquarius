@@ -68,13 +68,11 @@ every other stage.
 - [C] 2026-11-29: design-spec §2's port-map row "$F0-$F7 Mini
   Expander [S]" is now resolved to $F7/$F6 [C]; the old [S] entry and
   the stub's invented decode are corrected in `ports.py`.
-- [TBD]: the emulator's machine clock is 3.5 MHz nominal (58333 T per
-  frame, per the Stage 1 timing decision), while MAME runs the CPU at
-  7.15909/2 = 3.5795 MHz; the AY here uses the hardware-true
-  1789773 Hz, so pitch is exact at the register level but ~2.3% sharp
-  against this emulator's own CPU clock. Reconciling the master clock
-  is a separate, machine-wide timing decision — not smuggled into a
-  sound stage.
+- [C] 2026-11-29: the machine clock was reconciled to 3.579545 MHz
+  (59,998 T/frame) and the AY runs at CPU/2 = 1,789,773 Hz, matching the
+  hardware-true value; the earlier 3.5 MHz nominal and ~2.3% pitch
+  discrepancy are resolved. Reconciling AY step calls with CPU timing is
+  a separate scheduler concern, not a register-level sound issue.
 - [TBD]: static scans of the descrambled carts found stray `IN
   A,($F5)` (Night Stalker) and `OUT ($F2)` / `IN ($F3)` (TRON) byte
   pairs; they sit in data-ish regions and no reference documents any

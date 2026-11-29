@@ -5,6 +5,11 @@
 > disproved (the TMS9928A VDP, 4 MHz clock, PAL timing, the
 > mark/space cassette figures) and corrected in the stage docs and
 > design spec with dated notes. Trust the stage docs, not this file.
+>
+> 2026-11-29 update: the repository no longer bundles ROM, cartridge, or
+> tape media. Supply it locally as described in docs/aquarius/media.md;
+> the `resources/roms/*.b64` / `resources/tapes/...` decode instructions
+> below are historical and no longer work on a current checkout.
 
 Audience: a local coding model working in this repo. Read this before writing code.
 The design spec is `docs/aquarius/design-spec.md` — the brief below only scopes

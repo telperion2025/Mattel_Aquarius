@@ -5,3 +5,11 @@ decoded/
 .pytest_cache/
 build/
 screenshots/
+
+# User-supplied media: never commit ROMs, cartridges, or tape images
+roms/
+cartridges/
+tapes/
+*.caq
+/resources/roms/
+/resources/tapes/

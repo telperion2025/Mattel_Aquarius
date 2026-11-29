@@ -201,7 +201,7 @@ class TestKeyboardScan(unittest.TestCase):
 
 
 @unittest.skipUnless((ROOT / "decoded" / "roms" / "aq_s2.u2").exists(),
-                     "decoded Aquarius ROM set missing; run python3 tools/decode_resources.py")
+                     "user-supplied ROMs missing; see docs/aquarius/media.md")
 class TestBootAcceptance(unittest.TestCase):
     def test_boot_banner_text(self):
         rom = decoded("aq_s2.u2")
