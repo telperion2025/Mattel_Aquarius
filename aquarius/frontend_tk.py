@@ -20,7 +20,8 @@ import base64
 import pathlib
 import sys
 
-from .frontend_model import RAM_PACK_CHOICES, AquariusApp, RomError
+from .frontend_model import (RAM_PACK_CHOICES, ROM_VARIANTS, AquariusApp,
+                             RomError)
 from .machine import FRAME_HZ
 
 SCALE = 2                     # screen pixel size
@@ -88,6 +89,9 @@ class AquariusWindow:
         fm = tk.Menu(m, tearoff=0)
         m.add_cascade(label="File", menu=fm)
         fm.add_command(label="Load ROM directory...", command=self._load_roms)
+        # [C 2026-11-29] Stage 9: switch to the project's own clean-room
+        # synthetic ROM from the same decoded ROM directory.
+        fm.add_command(label="Use synthetic ROM", command=self._use_synth_rom)
         fm.add_command(label="Mount cartridge...", command=self._mount_cart)
         fm.add_command(label="Insert tape (.CAQ)...", command=self._insert_tape)
         fm.add_command(label="Save recording as .CAQ", command=self._save_tape)
@@ -163,6 +167,19 @@ class AquariusWindow:
                 self._status.config(text="ROMs verified and loaded")
             except (RomError, FileNotFoundError) as e:
                 self._mb.showerror("ROM verification failed", str(e))
+
+    def _use_synth_rom(self):
+        # [C 2026-11-29] Stage 9: switch the running app to the synthetic
+        # ROM variant (synth.u2 + synth2.u5) from the ROM directory.
+        d = self.app.rom_dir if getattr(self.app, "rom_dir", None) else None
+        if d is None:
+            d = self._fd.askdirectory(title="Directory with decoded ROMs")
+        if d:
+            try:
+                self.app.reconfigure_roms(d, rom_variant="synth")
+                self._status.config(text="Synthetic ROM loaded (variant: synth)")
+            except (RomError, FileNotFoundError) as e:
+                self._mb.showerror("Synthetic ROM not available", str(e))
 
     def _mount_cart(self):
         p = self._fd.askopenfilename(title="Cartridge image (.bin)")
@@ -262,7 +279,7 @@ def main(argv=None) -> int:
     parser.add_argument("--ram-pack", type=int, default=0,
                         choices=RAM_PACK_CHOICES)
     parser.add_argument("--mini-expander", action="store_true")
-    parser.add_argument("--rom-variant", choices=("s1", "s2"), default="s1")
+    parser.add_argument("--rom-variant", choices=ROM_VARIANTS, default="s1")
     args = parser.parse_args(argv)
     try:
         app = AquariusApp.from_directory(

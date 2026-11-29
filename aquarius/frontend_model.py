@@ -82,8 +82,12 @@ def _load_verified(rom_dir: pathlib.Path, name: str, expected: dict) -> bytes:
     return data
 
 
-ROM_VARIANTS = ("s1", "s2")
-_ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2"}
+ROM_VARIANTS = ("s1", "s2", "synth")
+_ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2", "synth": "synth.u2"}
+# [C 2026-11-29] Stage 9: "synth" selects the project's own clean-room
+# ROM images (synth.u2 + synth2.u5, built by synth/build.py, distributed
+# as .b64 under synth/dist/ and decoded into the ROM directory).
+_CHARGEN_FILES = {"s1": "aq2.u5", "s2": "aq2.u5", "synth": "synth2.u5"}
 
 
 class RomError(Exception):
@@ -96,7 +100,8 @@ class AquariusApp:
     def __init__(self, rom_basic: bytes, chargen: bytes,
                  ram_pack_kb: int = 0, cart: bytes = None,
                  mini_expander: bool = False,
-                 no_rom: bool = False, rom_variant: str = "s1") -> None:
+                 no_rom: bool = False, rom_variant: str = "s1",
+                 rom_dir=None) -> None:
         # [C] Stage 8 (design-spec §8 TBD #4): with no_rom=True the app
         # runs the documented no-ROM shell -- a real machine model
         # (floating bus, pc pinned at $38) plus an emulator-side banner
@@ -104,6 +109,7 @@ class AquariusApp:
         # later (reconfigure_roms) turns it into a normal machine.
         self.no_rom = no_rom
         self.rom_basic = rom_basic
+        self.rom_dir = rom_dir          # [C 2026-11-29] Stage 9: remembered for variant switching
         self.chargen = chargen
         self.rom_variant = rom_variant
         self.ram_pack_kb = ram_pack_kb
@@ -134,9 +140,10 @@ class AquariusApp:
         rom_dir = pathlib.Path(rom_dir)
         expected = _load_manifest(manifest)
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
-        chargen = _load_verified(rom_dir, "aq2.u5", expected)
+        chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
         return cls(rom, chargen, ram_pack_kb=ram_pack_kb,
-                   mini_expander=mini_expander, rom_variant=rom_variant)
+                   mini_expander=mini_expander, rom_variant=rom_variant,
+                   rom_dir=rom_dir)
 
     # ---- Machine ----------------------------------------------------------
     def reset(self) -> None:
@@ -205,10 +212,11 @@ class AquariusApp:
         rom_dir = pathlib.Path(rom_dir)
         expected = _load_manifest(manifest)
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
-        chargen = _load_verified(rom_dir, "aq2.u5", expected)
+        chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
         self.rom_basic = rom
         self.chargen = chargen
         self.rom_variant = rom_variant
+        self.rom_dir = rom_dir          # [C 2026-11-29] Stage 9
         self.no_rom = False
         self.reset()
 

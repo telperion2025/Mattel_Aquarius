@@ -1,6 +1,14 @@
 # Stage 9 — The synthetic ROM (spec; 0.99 release gate #2)
 
-**Status:** SPECIFICATION (2026-11-29 [S]). Not yet implemented.
+**Status:** IMPLEMENTED (2026-11-29 [C]). The synthetic ROM builds, boots,
+and passes its full test suite (32 tests: assembler encodings, monitor
+commands, tape SAVE/LOAD against the reference codec, frontend wiring).
+The images are distributed as base64 under `synth/dist/` and decode via
+`tools/decode_resources.py` into `decoded/roms/`. Remaining before the
+1.0 release: the licence choice is still [TBD] (see `synth/LICENCE`),
+the Git-history media purge script (release gate #1,
+`tools/purge_media_history.sh`) must be run locally, and Andrew's
+manual tkinter visual pass. Originally specified 2026-11-29 [S].
 This is the second of the two conditions holding the project at 0.99
 (see README): a clean-room, freely licensable ROM image we can legally
 distribute with the repository.
@@ -188,3 +196,48 @@ Per the doctrine, the real ROMs are the oracle, used **locally**:
 
 History rewrite mechanics (`legal-cleanup.md`, release gate #1),
 cart dumping, WAV rendering, and frontend work beyond menu wiring.
+
+## Implementation notes (2026-11-29 [C])
+
+Delivered as specified, with these concrete results and deviations:
+
+- `synth/asm.py` two-pass assembler and `synth/rom_synth.asm` (monitor:
+  VER, HELP, CLS, PEEK, POKE, MEM, CALL, SAVE, LOAD), `synth/chargen.py`
+  (own 5x7 font $20-$7F, quadrant blocks $80-$BF, dither $C0-$FF),
+  `synth/build.py` (deterministic; `python3 -m synth.build`).
+- Images: `synth/dist/synth.u2` (8192 B, sha256
+  112eefc3916740be8af75f050711a2b24b2bdfb8cb03247c1b3229e8aabf23ef,
+  md5 8bd218db144e64546936b52cd3dece3a) and `synth/dist/synth2.u5`
+  (2048 B, sha256
+  fedb6bcf03fe0072539040e881f4032766d09a0e02bf63d77cd2d07a612245de,
+  md5 e69a4dafc723aa4281c1d699a2963174). Committed as `.b64`
+  companions (the only binaries this repo distributes) and decoded by
+  `tools/decode_resources.py` into `decoded/roms/`.
+- Tape protocol matches the reference codec bit-for-bit: 12 x $FF + $00
+  sync blocks, byte frames of start-0 + 8 data bits MSB-first + two
+  stop-1 cells, each bit cell four half-cycles (levels 0,1,0,1), 0-bit
+  halves ~2072 T, 1-bit halves ~1040 T, payload 1 KB from $3900.
+- Bugs found and fixed while bringing the tape path up, recorded for
+  the post-mortem: (a) `whalf` uses B as its delay counter, so `wbit`
+  destroyed `wbyte`'s bit counter and SAVE looped forever writing
+  data cells; `wbit` now preserves BC (and pops AF before BC, stack
+  order matters); (b) the reader printed "FOUND: name" between the
+  name and the second sync, and the printing time (thousands of T
+  against a running tape) slipped the cell framing exactly one bit
+  late, so every loaded byte read as (byte<<1)|1; all messages now
+  print after the data phase; (c) `rdhex4` zeroed B inside its loop,
+  turning the 4-digit limit into an unbounded parse that swallowed
+  stale LINEBUF bytes from a previous longer command ("MEM 3000"
+  after "PEEK 3000" dumped $0000); the digit count is now preserved
+  across the `add hl,bc`.
+- Frontend: "synth" is a first-class ROM variant
+  (`AquariusApp.from_directory(..., rom_variant="synth")`,
+  `File > Use synthetic ROM` in the tkinter frontend, CLI
+  `--rom-variant synth`); the manifest section verifies the images
+  like any ROM set.
+- Tests: `tests/test_stage9_asm.py` (encodings, determinism),
+  `tests/test_stage9_rom.py` (boot/banner/commands, MEM regression),
+  `tests/test_stage9_tape.py` (SAVE parse, oracle LOAD, machine-to-
+  machine round trip, all byte-exact), `tests/test_stage9_frontend.py`
+  (variant tables, manifest md5s, .b64 vs decoded; skips cleanly on a
+  bare checkout).

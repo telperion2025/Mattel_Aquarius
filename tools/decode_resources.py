@@ -20,6 +20,7 @@ import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 RESOURCES = ROOT / "resources"
+SYNTH_DIST = ROOT / "synth" / "dist"      # [C 2026-11-29] Stage 9 distributables
 OUT = ROOT / "decoded"
 MANIFEST = ROOT / "docs" / "aquarius" / "manifest.md5"
 
@@ -33,6 +34,22 @@ def main() -> int:
             expected[path.strip()] = digest
 
     failures = []
+    # [C 2026-11-29] Stage 9: the synthetic ROM images are OUR OWN clean-room
+    # binaries and freely distributable, so they ship as .b64 under
+    # synth/dist/ and decode into decoded/roms/ next to the user-supplied
+    # oracle ROMs (which the synthetic variant never touches).
+    for src in sorted(SYNTH_DIST.glob("*.b64")):
+        dest = OUT / "roms" / src.name.removesuffix(".b64")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        data = base64.b64decode(src.read_text())
+        dest.write_bytes(data)
+        digest = hashlib.md5(data).hexdigest()
+        rel = str(dest.relative_to(ROOT))
+        want = expected.get(rel)
+        status = "OK" if want == digest else f"MISMATCH (expected {want})"
+        if want != digest:
+            failures.append(str(dest))
+        print(f"{rel}  md5={digest}  {status}")
     for src in sorted(RESOURCES.rglob("*.b64")):
         rel = src.relative_to(RESOURCES).with_suffix("")  # strip .b64
         dest = OUT / rel

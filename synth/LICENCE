@@ -1,0 +1,22 @@
+LICENCE for the synthetic ROM (Stage 9)
+======================================
+
+Status: [TBD 2026-11-29] The licence choice for the synthetic ROM images,
+their assembly source (synth/rom_synth.asm), the character generator
+(synth/chargen.py) and the build tooling (synth/asm.py, synth/build.py)
+is Andrew Christison's decision and has NOT been made yet.
+
+Candidates under consideration: MIT (simple, permissive) vs
+BSD-2-Clause (also simple, permissive, historically common for small
+system software).  Both are compatible with the project's goal: a
+freely distributable, clean-room ROM.
+
+Until the choice is made:
+- The images ARE the project's own clean-room work (no Mattel
+  content; no content derived from the Millar disassembly), and the
+  project intends to distribute them under a permissive licence.
+- No third-party relicensing terms apply; nothing here is derived
+  from the original ROMs, which remain the testing oracle only
+  (see docs/aquarius/media.md).
+
+Decision to be recorded here with a dated [C] note when made.

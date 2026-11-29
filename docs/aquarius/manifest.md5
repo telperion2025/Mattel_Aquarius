@@ -12,3 +12,12 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 039f0daa07cbc6d500bc14c76d60cde8  resources/tapes/TOSEC-Mattel-Aquarius-2012-04-23.zip
 592ecb775a07df972bf4a4d738a75470  resources/tech/aqemu-rom-disassembly.txt
 8558be416c86abd3764d1504d4c288bc  resources/tech/aquarius-faq-digitpress.html
+
+# ---------------------------------------------------------------------------
+# Synthetic ROM (Stage 9, 2026-11-29 [C]): our own clean-room images,
+# freely distributable.  Shipped base64-encoded as synth/dist/*.b64 and
+# decoded into decoded/roms/ by tools/decode_resources.py.  These are
+# the ONLY binaries this repository distributes.
+# Rebuild from source: python3 -m synth.build  (must reproduce these md5s).
+8bd218db144e64546936b52cd3dece3a  decoded/roms/synth.u2
+e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
