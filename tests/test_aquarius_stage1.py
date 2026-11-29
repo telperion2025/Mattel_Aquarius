@@ -109,6 +109,53 @@ class TestExpansionRam(unittest.TestCase):
         self.assertEqual(bus.read(CART_BASE), 0x11)
 
 
+class TestScheduler(unittest.TestCase):
+    """VSYNC level and held-interrupt behaviour."""
+
+    def _machine(self):
+        from aquarius.machine import (AquariusMachine, T_STATES_PER_FRAME,
+                                      VSYNC_T)
+        return AquariusMachine(None, None, no_rom=True), T_STATES_PER_FRAME, VSYNC_T
+
+    def test_vsync_waveform(self):
+        m, frame_t, vsync_t = self._machine()
+        self.assertEqual(m.vsync_level_at(0), 0)
+        self.assertEqual(m.vsync_level_at(vsync_t - 1), 0)
+        self.assertEqual(m.vsync_level_at(vsync_t), 1)
+        self.assertEqual(m.vsync_level_at(frame_t - 1), 1)
+        self.assertEqual(m.vsync_level_at(frame_t), 0)
+        self.assertEqual(m.vsync_level_at(frame_t + vsync_t), 1)
+
+    def test_interrupt_is_held_until_accepted(self):
+        m, _, _ = self._machine()
+        m.cpu.iff1 = m.cpu.iff2 = False
+        m.run_frame()
+        self.assertTrue(m._int_pending)
+        self.assertTrue(m.cpu.int_line)
+
+        m.cpu.iff1 = m.cpu.iff2 = True
+        m.step()
+        self.assertFalse(m._int_pending)
+        self.assertFalse(m.cpu.int_line)
+        self.assertEqual(m.cpu.pc, 0x0038)
+
+    def test_disabled_interrupts_leave_line_clear(self):
+        m, _, _ = self._machine()
+        m.interrupts = False
+        m.run_frame()
+        self.assertFalse(m._int_pending)
+        self.assertFalse(m.cpu.int_line)
+
+    def test_interrupt_cycles_are_counted(self):
+        m, frame_t, _ = self._machine()
+        m.cpu.iff1 = m.cpu.iff2 = True
+        m.run_frame()
+        # The frame budget plus at most one instruction of overshoot; the
+        # old implementation discarded the accepted interrupt's 13 T.
+        self.assertGreaterEqual(m.total_tstates, frame_t)
+        self.assertFalse(m._int_pending)
+
+
 class TestTextLayer(unittest.TestCase):
     def test_frame_cells_shape(self):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))

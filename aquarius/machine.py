@@ -37,7 +37,7 @@ T_STATES_PER_FRAME = PIXELS_PER_LINE * FRAME_LINES // 2  # 59,998 T [C]
 DISPLAY_LINES = 192              # visible display lines (stub)           [TBD]
 VSYNC_LINE = 224                 # vertical sync generated after this line [S]
 VSYNC_T = round(CLOCK_HZ * 2.8e-3)   # 9800 T per vsync window (NTSC)
-LINE_T = T_STATES_PER_FRAME / FRAME_LINES   # ~222.6 T per line
+LINE_T = T_STATES_PER_FRAME / FRAME_LINES   # ~229.0 T per line
 
 
 class AquariusMachine:
@@ -54,6 +54,7 @@ class AquariusMachine:
         self.total_tstates = 0
         self.frames = 0
         self.interrupts = True
+        self._int_pending = False
         self.frame_callback = None
         self._reset()
 
@@ -75,42 +76,71 @@ class AquariusMachine:
         cpu.r = 0x00
         cpu._ei_pending = False
         cpu._ei_waited = False
+        cpu.int_line = False
+        cpu.nmi_line = False
         self.total_tstates = 0
         self.frames = 0
+        self._int_pending = False
         self.bus.software_lock = 0x00
+        self.bus.tstates = 0
+        self.bus.vsync_level = 0
 
     # ---- Scheduler --------------------------------------------------------
-    def step(self) -> int:
-        """Execute one CPU instruction, return T-states consumed."""
-        return self.cpu.step()
+    @staticmethod
+    def vsync_level_at(tstates: int) -> int:
+        """VSYNC line level at an absolute T-state.
 
-    def _pulse_interrupt(self) -> None:
-        """One-frame INT pulse (raises then completes acceptance)."""
+        MAME's Aquarius model drives bit 0 of $FD low during the vertical
+        sync/blank window and high during active scan; VSYNC_T is the
+        hardware-true 2.8 ms window at the start of the frame.
+        """
+        return 0 if (tstates % T_STATES_PER_FRAME) < VSYNC_T else 1
+
+    def step(self) -> int:
+        """Execute one CPU instruction, return T-states consumed.
+
+        INT is held at the level of ``_int_pending`` until the CPU accepts
+        it, so a frame pulse is not lost when IFF1 is temporarily clear.
+        """
         cpu = self.cpu
-        cpu.int_line = True
-        cpu.step()
-        cpu.int_line = False
+        cpu.int_line = self._int_pending
+        accepted = self._int_pending and cpu.iff1
+        dt = cpu.step()
+        self.total_tstates += dt
+        if accepted:
+            self._int_pending = False
+            cpu.int_line = False
+        self.bus.tstates = self.total_tstates   # clock for tape recorders
+        self.bus.vsync_level = self.vsync_level_at(self.total_tstates)
+        if hasattr(self.bus, "tick"):
+            self.bus.tick(dt)     # advance tape-input (EAR) playback
+        return dt
 
     def run_frame(self) -> None:
         """Advance the machine by one NTSC frame (59,998 T-states).
 
-        Issues the single video interrupt pulse first; the CPU accepts it
-        at the next instruction boundary where iff1 allows.
+        Asserts one maskable video interrupt for the frame.  The line stays
+        asserted until accepted, so DI windows do not silently drop the
+        frame tick.  VSYNC is recomputed after every instruction.
         """
         if self.interrupts:
-            self._pulse_interrupt()
-        budget = self.total_tstates + T_STATES_PER_FRAME
+            self._int_pending = True
+        else:
+            self._int_pending = False
+            self.cpu.int_line = False
+        start = self.total_tstates
+        budget = start + T_STATES_PER_FRAME
         while self.total_tstates < budget:
-            dt = self.cpu.step()
-            self.total_tstates += dt
-            self.bus.tstates = self.total_tstates   # clock for tape recorders
-            if hasattr(self.bus, "tick"):
-                self.bus.tick(dt)     # advance tape-input (EAR) playback
+            self.step()
+        self.cpu.int_line = self._int_pending
+        elapsed = self.total_tstates - start
         self.frames += 1
         # Mini Expander PSG runs at CPU / 2 [C: MAME DERIVED_CLOCK(1,2)].
-        if self.bus.ay is not None:
-            self.bus.ay.step(T_STATES_PER_FRAME // 2)
-        self.bus.vsync_level = 1 if (self.total_tstates % T_STATES_PER_FRAME) < VSYNC_T else 0
+        # With an audio engine attached, the engine clocks the PSG instead
+        # so samples and register writes stay aligned.
+        if self.bus.ay is not None and getattr(self, "audio", None) is None:
+            self.bus.ay.step(elapsed // 2)
+        self.bus.vsync_level = self.vsync_level_at(self.total_tstates)
         if self.frame_callback is not None:
             self.frame_callback(self)
 
@@ -122,13 +152,17 @@ class AquariusMachine:
     def state(self) -> dict:
         c = self.cpu
         return {
-            "version": 1,
+            "version": 2,
             "a": c.a, "f": c.f, "b": c.b, "c": c.c, "d": c.d, "e": c.e,
             "h": c.h, "l": c.l, "af": c.get_af(), "bc": c.get_bc(),
             "de": c.get_de(), "hl": c.get_hl(),
             "ix": c.ix, "iy": c.iy, "sp": c.sp, "pc": c.pc,
             "i": c.i, "r": c.r, "im": c.im, "halted": c.halted,
+            "iff1": c.iff1, "iff2": c.iff2, "int_line": c.int_line,
+            "int_pending": self._int_pending,
             "total_tstates": self.total_tstates, "frames": self.frames,
+            "tstates": self.bus.tstates,
+            "vsync_level": self.bus.vsync_level,
         }
 
     def restore(self, state: dict) -> None:
@@ -146,8 +180,15 @@ class AquariusMachine:
         c.sp = state["sp"]; c.pc = state["pc"]
         c.i = state["i"]; c.r = state["r"]; c.im = state["im"]
         c.halted = state["halted"]
+        c.iff1 = state.get("iff1", False)
+        c.iff2 = state.get("iff2", False)
+        c.int_line = state.get("int_line", False)
+        self._int_pending = state.get("int_pending", False)
         self.total_tstates = state["total_tstates"]
         self.frames = state["frames"]
+        self.bus.tstates = state.get("tstates", self.total_tstates)
+        self.bus.vsync_level = state.get(
+            "vsync_level", self.vsync_level_at(self.total_tstates))
 
 
 __all__ = [

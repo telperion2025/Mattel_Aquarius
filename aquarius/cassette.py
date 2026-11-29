@@ -246,6 +246,18 @@ class TapeDeck:
         self._events: List[Tuple[int, int]] = []   # (tstates, level)
         self._last_level: Optional[int] = None
 
+    # ---- snapshot --------------------------------------------------------
+    def state(self) -> dict:
+        return {
+            "events": [list(e) for e in self._events],
+            "last_level": self._last_level,
+        }
+
+    def restore(self, state: dict) -> None:
+        self._events = [(int(t), int(lv) & 1)
+                        for t, lv in state.get("events", [])]
+        self._last_level = state.get("last_level")
+
     # ---- record ----------------------------------------------------------
 
     def attach_recorder(self, machine) -> None:

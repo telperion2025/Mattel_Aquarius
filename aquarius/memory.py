@@ -224,6 +224,42 @@ class AquariusBus:
             return
         self._packs[idx][off % _PACK_SIZE] = value
 
+    def expansion_state(self) -> list:
+        """Expansion RAM packs as raw bytes, for snapshots."""
+        return [bytes(p) for p in self._packs]
+
+    def restore_expansion(self, packs) -> None:
+        """Restore pack contents; the count must match the configured size."""
+        if len(packs) != len(self._packs):
+            raise ValueError(
+                f"expansion snapshot has {len(packs)} packs, machine has "
+                f"{len(self._packs)} (ram_pack_kb={self.ram_pack_kb})")
+        for dst, src in zip(self._packs, packs):
+            if len(src) != _PACK_SIZE:
+                raise ValueError(
+                    f"expansion pack size {len(src)} != {_PACK_SIZE}")
+            dst[:] = src
+
+    def tape_state(self) -> dict:
+        """Tape-input playback state for snapshots."""
+        return {
+            "pulses": self._tape_in,
+            "index": self._tape_in_i,
+            "left": self._tape_in_left,
+            "armed": self._tape_armed,
+            "ear": self.ear_level,
+            "level": self.tape_level,
+        }
+
+    def restore_tape_state(self, state: dict) -> None:
+        self._tape_in = [(int(d), int(lv) & 1)
+                         for d, lv in state.get("pulses", [])]
+        self._tape_in_i = int(state.get("index", 0))
+        self._tape_in_left = int(state.get("left", 0))
+        self._tape_armed = bool(state.get("armed", False))
+        self.ear_level = int(state.get("ear", 0)) & 1
+        self.tape_level = int(state.get("level", 0)) & 1
+
     # ---- Cartridge bus path (software lock) ----------------------------
     def _cart_read(self, addr: int) -> int:
         if self.cart is None:
