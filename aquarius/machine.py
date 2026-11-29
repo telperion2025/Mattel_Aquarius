@@ -24,12 +24,21 @@ assert the boot banner text.
 from aquarius.memory import AquariusBus
 from aquarius.cpu import AquariusCPU
 
-CLOCK_HZ = 3_500_000             # Z80A clock, NTSC machine [C]
-FRAME_HZ = 60                    # NTSC field rate [C]
-T_STATES_PER_FRAME = round(CLOCK_HZ / FRAME_HZ)   # 58333
-# Video frame structure [C: design-spec §4]: NTSC frame = 262 lines, display
-# on first 192, vertical sync after line ~224; vsync window ~2.8 ms = 9800 T.
-FRAME_LINES = 262                # NTSC lines per frame (stub; cosmetic) [TBD]
+# [C] 2026-11-29 reconciliation against MAME aquarius.cpp: the master
+# crystal is 7.15909 MHz; the Z80 runs at crystal/2 = 3.579545 MHz, the
+# frame is 458 pixel clocks x 262 lines (set_raw), so the field rate is
+# 7159090/(458*262) = 59.6611 Hz and one frame is 458*262/2 = 59,998
+# T-states.  The old 3.5 MHz / 58,333 T constants were nominal values
+# from the FAQ, ~2.3% slow; they also left the AY clock (CPU/2, hardware
+# true 1,789,773 Hz) inconsistent with the emulated CPU.
+VIDEO_XTAL = 7_159_090            # master crystal, NTSC [C: MAME set_raw]
+PIXELS_PER_LINE = 458             # pixel clocks per scanline [C: MAME]
+FRAME_LINES = 262                 # lines per field, NTSC [C: MAME]
+CLOCK_HZ = VIDEO_XTAL // 2        # Z80A clock = crystal/2 = 3.5795 MHz [C]
+FRAME_HZ = VIDEO_XTAL / (PIXELS_PER_LINE * FRAME_LINES)   # 59.6611 Hz [C]
+T_STATES_PER_FRAME = PIXELS_PER_LINE * FRAME_LINES // 2  # 59,998 T [C]
+# Display structure: 192 visible lines, vsync window ~2.8 ms (NTSC 2.8 ms
+# per MAME's vsync_r timing comment).
 DISPLAY_LINES = 192              # visible display lines (stub)           [TBD]
 VSYNC_LINE = 224                 # vertical sync generated after this line [S]
 VSYNC_T = round(CLOCK_HZ * 2.8e-3)   # 9800 T per vsync window (NTSC)

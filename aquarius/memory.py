@@ -236,8 +236,16 @@ class AquariusBus:
         return bytearray(self.ram[0x900:0x900 + 0x100])
 
     def glyph(self, charcode: int) -> bytes:
-        """8 glyph rows of character `charcode` (7-bit) from the chargen ROM."""
-        idx = (charcode & 0x7F) * 8
+        """8 glyph rows of character `charcode` (full 8-bit) from the chargen.
+
+        [C] 2026-11-29: the chargen ROM is 2048 bytes = 256 glyphs; codes
+        $80-$FF are the 80x72 block-graphics set (2x1 sub-blocks per
+        cell: each glyph byte pattern is $00/$FF/$F0/$0F), not inverse
+        video.  The old 7-bit mask returned glyph $00 for block codes.
+        Verified against the real dump: glyph $80 = bottom-half block,
+        $FE = right-half block, etc.
+        """
+        idx = (charcode & 0xFF) * 8
         return bytes(self.chargen[idx:idx + 8])
 
     # ---- Z80 Bus interface -----------------------------------------------
