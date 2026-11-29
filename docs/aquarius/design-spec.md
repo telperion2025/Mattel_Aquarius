@@ -23,6 +23,8 @@ Hardware facts that drive the design. Sources: vdSteenoven.com tech pages ([C]) 
 | Item | Value | Mark |
 |---|---|---|
 | CPU | Zilog Z80A, 4 MHz (FAQ states 4 MHz; some references say 3.5 MHz â resolve in Phase 0) | [C]/[S] |
+
+[C] 2026-11-29, resolved in Stage 7 (docs/aquarius/stage-7.md): master crystal 7.15909 MHz, Z80 at crystal/2 = 3.579545 MHz, 458 x 262 line frame at 59.6611 Hz = 59,998 T/frame, per MAME aquarius.cpp. The FAQ's 4 MHz and the earlier 3.5 MHz nominal were both placeholders.
 | RAM | 4 KB stock, expandable to 20 KB (16 KB Mini Expander) and 52 KB via modules | [C] |
 | ROM | 8 KB Microsoft BASIC (subset) + 2 KB character-generator ROM | [C] |
 | Video | 40Ã24 text, 16 colours; block graphics 80Ã72 Àixels" (2Ã1 character-cell sub-blocks) | [C] |
@@ -109,6 +111,8 @@ docs/           # this spec, plus phase notes
 
 - 40Ã24 character matrix at $3000 (960 bytes; bytes beyond 960 within $3000â$33FF are plain RAM to BASIC) [C].
 - Colour matrix at $3400, one colour byte per cell; byte encodes foreground/background from the 16-colour palette [C] â exact nibble order to be pinned by ROM disassembly and screen observation in Phase 1 [TBD #2].
+
+[C] 2026-11-29, closed in Stage 7: the ROM's own boot fill of colour RAM is $06 screen-wide = black foreground on cyan background, so high nibble = fg, low nibble = bg. Block-graphics codes ($80-$FF) are chargen glyphs, not inverse video; inverse is done by swapping the colour nibbles.
 - Character generator: 256 glyphs from the 2 KB charset ROM; glyphs above ASCII are the Aquarius block/graphics set, giving the 80Ã72 block-graphics mode as 2Ã1 sub-cells per character [C].
 - Renderer produces a flat framebuffer (e.g. 320Ã240-upscaled surface); frontends only blit. Per-cell dirty tracking for speed.
 - Vertical sync exposed at $FD bit 0; active scan ~12.8 ms, vsync 3.6 ms PAL / 2.8 ms NTSC [C] â used by BASIC's WAIT loops, so the scheduler must honour it approximately, not cycle-exactly.

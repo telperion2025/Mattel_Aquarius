@@ -24,7 +24,7 @@ from .caq import caq_from_recording, caq_pulses, parse_caq
 from .cassette import TapeDeck
 from .machine import AquariusMachine
 from .png import grey_png
-from .video import TEXT_COLS, TEXT_ROWS, frame_buffer
+from .video import TEXT_COLS, TEXT_ROWS, frame_buffer, frame_buffer_colour
 
 RAM_PACK_CHOICES = (0, 16, 32, 48)
 
@@ -119,10 +119,17 @@ class AquariusApp:
 
     # ---- Screen / capture ---------------------------------------------------
     def frame_pixels(self) -> bytes:
+        """Greyscale capture (legacy contract)."""
         return frame_buffer(self.machine.bus)
 
+    def frame_pixels_colour(self) -> bytes:
+        """RGB capture: fg/bg colours per cell, block graphics rendered."""
+        return frame_buffer_colour(self.machine.bus)
+
     def screenshot_png(self) -> bytes:
-        return grey_png(TEXT_COLS * 8, TEXT_ROWS * 8, self.frame_pixels())
+        from .png import rgb_png
+        return rgb_png(TEXT_COLS * 8, TEXT_ROWS * 8,
+                       self.frame_pixels_colour())
 
     def screenshot(self, path) -> None:
         pathlib.Path(path).write_bytes(self.screenshot_png())

@@ -7,7 +7,8 @@ fictitious VDP class and its port block were removed.)
 
 Text mode [C, design-spec §4 / FAQ]: 40x24 character matrix at $3000 (960
 bytes), colour matrix at $3400 (one colour byte per cell, high nibble =
-foreground, low nibble = background).  Block graphics: 80x72 pixels as 2x1
+foreground, low nibble = background [C, closed 2026-11-29: the ROM's own
+boot fill is $06 = black on cyan]).  Block graphics: 80x72 pixels as 2x1
 character-cell sub-blocks via the chargen glyph set above ASCII [C].
 
 Renderer contract (design-spec §4): the renderer produces a flat framebuffer
@@ -19,7 +20,7 @@ TEXT_COLS = 40                     # 40x24 text                              [C]
 TEXT_ROWS = 24
 TEXT_BYTES = TEXT_COLS * TEXT_ROWS   # 960 bytes of character matrix
 
-# 16-colour palette [TBD #2 -> Phase 1]: colour byte = fg<<4 | bg; fg/bg index
+# 16-colour palette [C, TBD #2 closed 2026-11-29]: colour byte = fg<<4 | bg; fg/bg index
 # into this table (0-7 normal, 8-15 bright variants).
 COLOUR_NAMES = (
     "black", "blue", "red", "magenta", "green", "cyan", "yellow", "white",
@@ -60,41 +61,59 @@ def frame_buffer(bus) -> bytes:
     """Flat framebuffer of the current text layer, 40x24 cells x 8x8 pixels,
     8bpp greyscale (0 = black, 255 = white) per pixel, row-major, top row first.
 
-    Stage 2 real renderer (text mode): per cell, per pixel row y / column x, the
-    pixel is lit when the chargen glyph bit (7-x) of row y is set, inverted when
-    the cell code carries the inverse bit (0x80); the cell foreground comes from
-    the per-cell colour byte (high nibble = fg, low nibble = bg; nibble order
-    pinned by ROM behaviour in Phase 1, [TBD #2]).
+    [C] 2026-11-29 rewrite: codes >= $80 are the block-graphics glyphs of
+    the 2 KB chargen (80x72 display as 2x1 sub-blocks per cell), NOT
+    inverse video -- the old `char & 0x7F` + invert-on-bit-7 behaviour
+    rendered glyph $00 for every block code.  Inverse video on the real
+    Aquarius is done by swapping the colour nibbles in colour RAM, not
+    by a character bit.  Nibble order (TBD #2) is now closed: the ROM's
+    own boot fill of colour RAM is $06 = black foreground on cyan
+    background -- high nibble = fg, low nibble = bg.
 
-    Unlit pixels render black in the greyscale buffer; lit pixels render white
-    when the foreground nibble is non-zero.  Block graphics (char codes >= 0x80,
-    80x72 2x1 sub-cells) are deferred [TBD].  (There is no VDP chip on the
-    Aquarius: the text layer is plain RAM at $3000/$3400.)
+    Greyscale keeps the legacy contract (lit = white when fg non-zero);
+    use frame_buffer_colour for the RGB render.
     """
     cells = frame_cells(bus)
     out = bytearray()
-    width_px = TEXT_COLS * 8
     for r, row in enumerate(cells):
         for y in range(8):
             for c, (char, colour) in enumerate(row):
                 fg = cell_foreground(colour)
-                inv = bool(char & 0x80)
-                glyph = bus.glyph(char & 0x7F) if bus.glyph is not None else b"\x00" * 8
+                glyph = bus.glyph(char & 0xFF) if bus.glyph is not None \
+                    else b"\x00" * 8
                 for x in range(8):
                     lit = ((glyph[y] >> (7 - x)) & 1) != 0
-                    if inv:
-                        lit = not lit
                     out.append(255 if (lit and fg) else 0)
+    return bytes(out)
+
+
+def frame_buffer_colour(bus) -> bytes:
+    """RGB framebuffer of the text layer, 40x24 cells x 8x8 pixels x 3
+    bytes, row-major.  Lit pixels take the cell's foreground colour,
+    unlit pixels its background colour (nibble order above, [C])."""
+    cells = frame_cells(bus)
+    out = bytearray()
+    for r, row in enumerate(cells):
+        for y in range(8):
+            for c, (char, colour) in enumerate(row):
+                fg = COLOUR_RGB[cell_foreground(colour) & 0x0F]
+                bg = COLOUR_RGB[cell_background(colour) & 0x0F]
+                glyph = bus.glyph(char & 0xFF) if bus.glyph is not None \
+                    else b"\x00" * 8
+                for x in range(8):
+                    lit = ((glyph[y] >> (7 - x)) & 1) != 0
+                    out.extend(fg if lit else bg)
     return bytes(out)
 
 
 def frame_bytes(bus) -> bytes:
     """Flat greyscale framebuffer of the text layer (Stage 1/2 render)."""
+
     return frame_buffer(bus)
 
 
 __all__ = [
     "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "COLOUR_NAMES", "COLOUR_RGB",
-    "frame_cells", "frame_buffer", "frame_bytes", "cell_foreground",
-    "cell_background",
+    "frame_cells", "frame_buffer", "frame_buffer_colour", "frame_bytes",
+    "cell_foreground", "cell_background",
 ]

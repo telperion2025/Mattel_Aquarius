@@ -26,9 +26,9 @@ SCALE = 2                     # screen pixel size
 TICK_MS = 20                  # UI tick (~50 fps worth of model frames)
 
 
-def _pgm_b64(pixels: bytes, w: int, h: int) -> str:
-    """8bpp greyscale buffer -> base64 PGM (what Tk PhotoImage eats)."""
-    header = f"P5\n{w} {h}\n255\n".encode()
+def _ppm_b64(pixels: bytes, w: int, h: int) -> str:
+    """RGB buffer -> base64 PPM (what Tk PhotoImage eats)."""
+    header = f"P6\n{w} {h}\n255\n".encode()
     return base64.b64encode(header + pixels).decode()
 
 
@@ -60,8 +60,8 @@ class AquariusWindow:
 
     def _draw(self) -> None:
         from .video import TEXT_COLS, TEXT_ROWS
-        px = self.app.frame_pixels()
-        b64 = _pgm_b64(px, TEXT_COLS * 8, TEXT_ROWS * 8)
+        px = self.app.frame_pixels_colour()
+        b64 = _ppm_b64(px, TEXT_COLS * 8, TEXT_ROWS * 8)
         base = self._tk.PhotoImage(data=b64)
         self._screen_img = base.zoom(SCALE) if SCALE != 1 else base
         self.canvas.delete("all")
