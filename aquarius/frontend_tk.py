@@ -76,6 +76,7 @@ class AquariusWindow:
 
         fm = tk.Menu(m, tearoff=0)
         m.add_cascade(label="File", menu=fm)
+        fm.add_command(label="Load ROM directory...", command=self._load_roms)
         fm.add_command(label="Mount cartridge...", command=self._mount_cart)
         fm.add_command(label="Insert tape (.CAQ)...", command=self._insert_tape)
         fm.add_command(label="Save recording as .CAQ", command=self._save_tape)
@@ -141,6 +142,17 @@ class AquariusWindow:
         self.tk.bind("<KeyRelease>", on_release)
 
     # ---- commands -----------------------------------------------------------------
+    def _load_roms(self):
+        # Stage 8: ROMs can be loaded (and verified) at runtime; this is
+        # the documented way out of the no-ROM shell.
+        d = self._fd.askdirectory(title="Directory with decoded ROMs")
+        if d:
+            try:
+                self.app.reconfigure_roms(d)
+                self._status.config(text="ROMs verified and loaded")
+            except (RomError, FileNotFoundError) as e:
+                self._mb.showerror("ROM verification failed", str(e))
+
     def _mount_cart(self):
         p = self._fd.askopenfilename(title="Cartridge image (.bin)")
         if p:
@@ -243,8 +255,12 @@ def main(argv=None) -> int:
             args.rom_dir, ram_pack_kb=args.ram_pack,
             mini_expander=args.mini_expander)
     except (RomError, FileNotFoundError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
+        # [C] Stage 8 (design-spec §8 TBD #4): fall back to the
+        # documented no-ROM shell instead of refusing to start; ROMs
+        # can be loaded at runtime via File > Load ROM directory.
+        print(f"note: {e}\nstarting in no-ROM shell mode", file=sys.stderr)
+        app = AquariusApp(None, None, ram_pack_kb=args.ram_pack,
+                         mini_expander=args.mini_expander, no_rom=True)
     AquariusWindow(app).run()
     return 0
 

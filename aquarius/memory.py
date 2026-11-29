@@ -50,9 +50,22 @@ class AquariusBus:
     user-supplied 16 KB game ROM (`cart`), if any.
     """
 
-    def __init__(self, rom_basic: bytes, chargen: bytes,
+    def __init__(self, rom_basic: bytes = None, chargen: bytes = None,
                  ram_pack_kb: int = 0, cart: Optional[bytes] = None,
-                 mini_expander: bool = False) -> None:
+                 mini_expander: bool = False,
+                 no_rom: bool = False) -> None:
+        # [C] 2026-11-29 (Stage 8): no_rom=True builds the documented
+        # "no ROM" shell machine (design-spec §8 TBD #4): ROM and
+        # chargen images absent, ROM region reads the floating bus
+        # convention 0xFF, chargen glyphs read blank.  With no ROM the
+        # CPU executes 0xFF (RST $38) whose fetch is again 0xFF, so
+        # the machine runs with pc pinned at $38 -- deterministic, and
+        # the closest honest model of real hardware without a ROM.
+        if no_rom:
+            rom_basic = b"\xff" * ROM_BASIC_SIZE
+            chargen = bytes(CHARGEN_SIZE)
+        if rom_basic is None or chargen is None:
+            raise ValueError("ROM/chargen images required (or no_rom=True)")
         if len(rom_basic) != ROM_BASIC_SIZE:
             raise ValueError(
                 f"ROM image must be exactly {ROM_BASIC_SIZE} bytes, got {len(rom_basic)}")
