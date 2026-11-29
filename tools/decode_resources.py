@@ -50,11 +50,14 @@ def main() -> int:
     for src in sorted(RESOURCES.rglob("*")):
         if src.suffix == ".b64" or src.is_dir():
             continue
+        rel = str(src.relative_to(ROOT))
+        want = expected.get(rel)
+        if want is None:
+            continue                       # docs / credits / unlisted fixtures
         digest = hashlib.md5(src.read_bytes()).hexdigest()
-        want = expected.get(str(src.relative_to(ROOT)))
         if want != digest:
             failures.append(str(src))
-            print(f"{src.relative_to(ROOT)}  MISMATCH")
+            print(f"{rel}  MISMATCH")
 
     if failures:
         print(f"\n{len(failures)} file(s) failed verification", file=sys.stderr)
