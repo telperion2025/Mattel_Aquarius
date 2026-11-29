@@ -68,8 +68,8 @@ def frame_buffer(bus) -> bytes:
 
     Unlit pixels render black in the greyscale buffer; lit pixels render white
     when the foreground nibble is non-zero.  Block graphics (char codes >= 0x80,
-    80x72 2x1 sub-cells) land with the real TMS9928A renderer in Stage 2
-    acceptance.
+    80x72 2x1 sub-cells) are deferred [TBD].  (There is no VDP chip on the
+    Aquarius: the text layer is plain RAM at $3000/$3400.)
     """
     cells = frame_cells(bus)
     out = bytearray()
@@ -94,7 +94,7 @@ def frame_bytes(bus) -> bytes:
 
 
 __all__ = [
-    "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "COLOUR_NAMES",
-    "COLOUR_RGB", "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "frame_cells",
-    "frame_buffer", "frame_bytes", "cell_foreground", "cell_background",
+    "TEXT_COLS", "TEXT_ROWS", "TEXT_BYTES", "COLOUR_NAMES", "COLOUR_RGB",
+    "frame_cells", "frame_buffer", "frame_bytes", "cell_foreground",
+    "cell_background",
 ]

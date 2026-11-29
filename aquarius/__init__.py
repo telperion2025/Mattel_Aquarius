@@ -15,11 +15,12 @@ Module layout (mirrors docs/aquarius/design-spec.md):
     aquarius/cpu.py        thin binding to the shared Z80 campaign core
     aquarius/memory.py     64K map, cart slot, software-lock XOR
     aquarius/video.py      memory-mapped 40x24 text layer + renderer
-    aquarius/ports.py      I/O port decode ($FC/$FD/$FE/$FF, $F0-$F7, $00-$07)
-    aquarius/cassette.py   .WAV-out tone writer + edge-measuring loader
+    aquarius/ports.py      I/O port decode ($FC/$FD/$FE/$FF, $F0-$F7;
+                          decoded on the low address byte only)
+    aquarius/cassette.py   ROM-derived tone codec + virtual tape deck
     aquarius/sound.py      1-bit speaker channel + AY-3-8910 mixer hook
     aquarius/ay38910.py    from-scratch AY-3-8910 core
-    aquarius/keyboard.py  6x8 matrix, host-key mapping, scan acceptance
+    aquarius/keyboard.py  8x6 matrix (ROM decode tables), host-key mapping
     aquarius/machine.py   wiring, reset, vsync timing, frame scheduler
     aquarius/frontend_tk.py  tkinter primary frontend
     aquarius/frontend_pygame.py  pygame secondary frontend

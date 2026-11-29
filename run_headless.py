@@ -1,15 +1,14 @@
 """Headless runner: boot a real Aquarius ROM image and dump state/screen.
 
-ROM policy (house doctrine): ROMs are user-supplied and md5-verified, never
-shipped.  The Aquarius BASIC ROMs decode from `resources/roms/*.b64` via
-`python3 tools/decode_resources.py` (MD5-verified against
-`docs/aquarius/manifest.md5`); tests refuse to run if decode fails.
+ROM policy: ROMs are stored in-repo as base64 text (`resources/roms/*.b64`)
+and decoded by `python3 tools/decode_resources.py`, MD5-verified against
+`docs/aquarius/manifest.md5`; tests refuse to run if decode fails.
 
 Usage:
     python run_headless.py decoded/roms/aq_s2.u2 --frames 60 --screen
 
-Stage 1 acceptance: run the real BASIC ROM, decode the VDP text layer, and
-assert the boot banner ("BASIC" / "Press RETURN key to start").
+Stage acceptance: run the real BASIC ROM, decode the memory-mapped text
+layer, and check the boot banner ("BASIC" / "Press RETURN key to start").
 """
 
 import argparse
@@ -28,9 +27,9 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description="Headless Mattel Aquarius runner")
     ap.add_argument("rom", help="8 KB BASIC ROM image (user-supplied, decoded)")
     ap.add_argument("--charset", default=None, help="2 KB charset ROM (user-supplied)")
-    ap.add_argument("--frames", type=int, default=60, help="PAL frames to execute (default 60)")
+    ap.add_argument("--frames", type=int, default=60, help="NTSC frames to execute (default 60)")
     ap.add_argument("--screen", action="store_true",
-                    help="render the 40x24 VDP text layer as text after the run")
+                    help="render the 40x24 text layer as text after the run")
     args = ap.parse_args(argv)
 
     rom = pathlib.Path(args.rom).read_bytes()
@@ -47,7 +46,10 @@ def main(argv=None) -> int:
               file=sys.stderr)
         return 2
 
-    m = AquariusMachine(rom, chargen, ram_pack_kb=0, cart=None, rom_variant="s2")
+    # ROM variant follows the image: S1 (aq.u2, md5 dd606eb1...) vs
+    # S2 (aq_s2.u2, md5 c88469aa...) per docs/aquarius/manifest.md5.
+    variant = "s1" if digest == "dd606eb15ef56d3b48b59371d53b358b" else "s2"
+    m = AquariusMachine(rom, chargen, ram_pack_kb=0, cart=None, rom_variant=variant)
     m.run(args.frames)
 
     st = m.state()
