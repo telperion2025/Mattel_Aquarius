@@ -47,6 +47,11 @@ media; `.gitignore` covers the usual locations.
      --path resources/tech/mattpilz-s2-rom-disassembly.html \
      --invert-paths
    ```
+   `git filter-repo` removes the `origin` remote after rewriting, to prevent
+   accidental pushes. Re-add it before pushing:
+   ```sh
+   git remote add origin https://github.com/telperion2025/Mattel_Aquarius.git
+   ```
    Without `git-filter-repo`, the equivalent fallback is:
    ```sh
    git filter-branch --force --index-filter \
