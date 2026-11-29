@@ -40,9 +40,10 @@ class AquariusMachine:
     """One Mattel Aquarius: Z80 + Aquarius bus + frame scheduler."""
 
     def __init__(self, rom_basic: bytes, chargen: bytes, ram_pack_kb: int = 0,
-                 cart: bytes = None, rom_variant: str = "s1") -> None:
+                 cart: bytes = None, rom_variant: str = "s1",
+                 mini_expander: bool = False) -> None:
         self.bus = AquariusBus(rom_basic, chargen, ram_pack_kb=ram_pack_kb,
-                                cart=cart)
+                                cart=cart, mini_expander=mini_expander)
         self.cpu = AquariusCPU(self.bus)
         self.rom_variant = rom_variant        # "s1" (default) or "s2"
         self.total_tstates = 0
@@ -101,6 +102,9 @@ class AquariusMachine:
             if hasattr(self.bus, "tick"):
                 self.bus.tick(dt)     # advance tape-input (EAR) playback
         self.frames += 1
+        # Mini Expander PSG runs at CPU / 2 [C: MAME DERIVED_CLOCK(1,2)].
+        if self.bus.ay is not None:
+            self.bus.ay.step(T_STATES_PER_FRAME // 2)
         self.bus.vsync_level = 1 if (self.total_tstates % T_STATES_PER_FRAME) < VSYNC_T else 0
         if self.frame_callback is not None:
             self.frame_callback(self)

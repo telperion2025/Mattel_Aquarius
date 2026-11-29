@@ -7,7 +7,9 @@ Port map (docs/aquarius/design-spec.md §2, I/O port map [C]):
     0xFE  serial printer output (D0)           -- write = print, read = CTS
     0xFF  software lock XOR pattern (D0-D7, write-only)
     0xFF  keyboard row data (D0-D5, read)      -- IN A,(C) scan matrix
-    $F0-$F7  Mini Expander: AY-3-8910 + 2 joysticks  [S]
+    $F7   AY-3-8910 register select (write-only)
+    $F6   AY-3-8910 register data (read/write; regs 14/15 = hand
+          controllers)                                [C, vdsteenoven + MAME]
 
 (Corrected 2026-11-29: an earlier draft of the hand-off brief wrongly described
 a TMS9928A on I/O ports $00-$07. The real Aquarius has no such VDP: video RAM
@@ -28,7 +30,13 @@ KEYBOARD_PORT = 0xFF
 LOCK_OUT_PORT = 0xFF
 MINI_EXPANDER_BASE = 0xF0
 MINI_EXPANDER_SPAN = 8          # $F0-$F7
-AY_REG_BASE = 0xF0
+# [C] 2026-11-29: the AY-3-8910 sits at $F7 (register select, write-only)
+# and $F6 (register data, read/write) -- vdsteenoven PSG programming page
+# and MAME aquarius mini.cpp agree.  The earlier "register index = port -
+# $F0" decode was an invention of the Stage 3 stub and never matched a
+# single cart access.
+AY_SELECT_PORT = 0xF7
+AY_DATA_PORT = 0xF6
 
 # Keyboard scan masks the ROM uses via IN A,(C): high byte = column mask,
 # 0x00 scans all columns at once, 0xFF^ (1<<n) scans column n.  [C, ROM
@@ -63,9 +71,10 @@ def decode_port_in(bus, port: int) -> int:
     if p == PRINTER_PORT:
         # Read = clear-to-send (D0).
         return getattr(bus, "printer_cts", 0xFF) & 1
-    if 0xF0 <= p <= 0xF7 and (port >> 8) != 0x00:
-        # Mini Expander: AY-3-8910 register read / joystick read.
-        return bus.ay.read_reg(p - MINI_EXPANDER_BASE) if bus.ay is not None else 0xFF
+    if p == AY_DATA_PORT:
+        # Mini Expander: $F6 = AY-3-8910 register data (register 14/15
+        # return the hand-controller ports when set to input).
+        return bus.ay.data_r() if bus.ay is not None else 0xFF
     return 0xFF                       # open bus
 
 
@@ -94,9 +103,16 @@ def decode_port_out(bus, port: int, value: int) -> None:
         # Software-lock XOR pattern (D0-D7, write-only).
         bus.software_lock = value
         return
-    if 0xF0 <= p <= 0xF7 and (port >> 8) != 0x00:
+    if p == AY_SELECT_PORT:
+        # Mini Expander: $F7 = AY-3-8910 register select.  $F7 is
+        # write-only; reading it is open bus.
         if bus.ay is not None:
-            bus.ay.write_reg(port - MINI_EXPANDER_BASE, value)
+            bus.ay.address_w(value)
+        return
+    if p == AY_DATA_PORT:
+        # Mini Expander: $F6 = AY-3-8910 register data write.
+        if bus.ay is not None:
+            bus.ay.data_w(value)
         return
     # no other port block is decoded
 
@@ -104,6 +120,6 @@ def decode_port_out(bus, port: int, value: int) -> None:
 __all__ = [
     "CASSETTE_OUT_PORT", "VSYNC_PORT",
     "PRINTER_PORT", "KEYBOARD_PORT", "LOCK_OUT_PORT", "MINI_EXPANDER_BASE",
-    "MINI_EXPANDER_SPAN", "AY_REG_BASE", "KEYBOARD_COLUMN_MASKS",
+    "MINI_EXPANDER_SPAN", "AY_SELECT_PORT", "AY_DATA_PORT", "KEYBOARD_COLUMN_MASKS",
     "is_keyboard_port", "decode_port_in", "decode_port_out",
 ]

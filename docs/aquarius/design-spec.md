@@ -46,6 +46,8 @@ Hardware facts that drive the design. Sources: vdSteenoven.com tech pages ([C]) 
 | $FF w | Software-lock XOR pattern (D0âD7, write-only, scrambles external bus) |
 | $FF r | Keyboard row data (D0âD5) |
 | $F0â$F7 | Mini Expander: AY-3-8910 and joysticks [S] |
+
+[C] 2026-11-29: resolved â the AY sits at **$F7 (register select, write-only)** and **$F6 (register data, read/write)**; the hand controllers are read through the AY's own I/O registers 14/15. Verified live against the real cart dumps; see docs/aquarius/stage-5.md.
 | $E8â$EA | Floppy interface â stub, out of scope v1 |
 
 Cassette format [C, corrected 2026-11-29 from the ROM disassembly + in-emulator
@@ -114,7 +116,7 @@ docs/           # this spec, plus phase notes
 ## 5. Sound
 
 - Base machine: single 1-bit output shared with cassette (port $FC) [C]. Model like the Ace: port-direction clicks into a mixed audio stream, silent no-op fallback when no audio device.
-- Mini Expander: full AY-3-8910 emulation (3 square voices, noise, envelope, 2 joystick ports on its I/O ports $F0â$F7) [S]. This is a reusable campaign asset (Intellivision ecosystem, MSX, later) â write `ay38910.py` as an independent, importable module [S].
+- Mini Expander: full AY-3-8910 emulation (3 square voices, noise, envelope, hand controllers on the chip's I/O regs 14/15; select at $F7, data at $F6) [C, Stage 5 complete 2026-11-29]. This is a reusable campaign asset (Intellivision ecosystem, MSX, later) â write `ay38910.py` as an independent, importable module [S].
 
 ## 6. Cassette and file formats
 

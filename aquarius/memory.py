@@ -51,7 +51,8 @@ class AquariusBus:
     """
 
     def __init__(self, rom_basic: bytes, chargen: bytes,
-                 ram_pack_kb: int = 0, cart: Optional[bytes] = None) -> None:
+                 ram_pack_kb: int = 0, cart: Optional[bytes] = None,
+                 mini_expander: bool = False) -> None:
         if len(rom_basic) != ROM_BASIC_SIZE:
             raise ValueError(
                 f"ROM image must be exactly {ROM_BASIC_SIZE} bytes, got {len(rom_basic)}")
@@ -67,7 +68,14 @@ class AquariusBus:
         # Mini-Expander pack storage: up to 3 packs of _PACK_SIZE bytes.
         self._packs = [bytearray(_PACK_SIZE) for _ in range(3)]
         self.cart = bytes(cart) if cart is not None else None
-        self.ay = None                          # aquarius.ay38910.AY38910, Mini Expander
+        # Mini Expander PSG: a from-scratch AY-3-8910 at $F7/$F6
+        # (see aquarius/ay38910.py; grounded in the vdsteenoven PSG
+        # article + MAME mini.cpp).  Absent on a bare Aquarius.
+        if mini_expander:
+            from aquarius.ay38910 import AY38910
+            self.ay = AY38910()
+        else:
+            self.ay = None
         self.vsync_level = 0                    # vertical sync (port $FD, bit 0)
         self.printer_cts = 1                    # clear-to-send (port $FE, read)
         # ---- Audio / tape / printer sinks --------------------------------
