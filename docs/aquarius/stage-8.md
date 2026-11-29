@@ -2,7 +2,7 @@
 
 **Status:** complete (2026-11-29) — the frontend now starts without
 ROM images and recovers with verified ones. Full suite green
-(169 tests at the time of writing).
+(177 tests at the time of writing).
 
 ## The shell is a real machine model
 

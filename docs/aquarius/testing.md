@@ -1,6 +1,6 @@
 # Testing the Mattel Aquarius emulator
 
-**Status:** complete (2026-11-29) — 169 tests, ~2 minutes, all green at
+**Status:** complete (2026-11-29) — 177 tests, ~2 minutes, all green at
 HEAD. This is the testing guide for the whole suite: how to run it,
 what each stage's tests prove, and the one manual pass that remains.
 
@@ -27,7 +27,7 @@ Single stage, verbose:
 python3 -m unittest tests.test_aquarius_stage4 -v
 ```
 
-Expected: `Ran 169 tests ... OK`, about two minutes on a laptop (the
+Expected: `Ran 177 tests ... OK`, about two minutes on a laptop (the
 cart boots and cassette round trips dominate).
 
 ## Acceptance philosophy
@@ -83,7 +83,16 @@ python3 tools/run_zex.py path/to/zexall.com --max-steps 1000000
 ```
 
 The harness traps BDOS functions 0, 2 and 9.  ZEXALL is very slow under
-pure Python, so start with a bounded `--max-steps` run.
+CPython; run it with `pypy3` for a practical full pass, or use a bounded
+`--max-steps` smoke run.
+
+**Latest full run (2026-11-29):** ZEXDOC and ZEXALL both completed with
+**0 CRC errors** (5,764,169,474 instructions each).  PyPy 3.12 took about
+three minutes per binary.  The run exposed and fixed four documented/
+undocumented flag bugs: DEC's signed-overflow boundary, `ADD IX,IX` /
+`ADD IY,IY` using HL, LDI/LDD clearing S/Z, and the swapped Y/X bits in
+LDI/LDD/CPI/CPD.  Binaries are GPL-2.0, not stored here; source:
+<https://github.com/agn453/ZEXALL>.
 
 ## Timing expectations
 
