@@ -1,0 +1,172 @@
+"""Frontend model for the Aquarius (design-spec §8).
+
+GUI-independent harness that carries every behaviour the tkinter
+frontend needs, so it can be acceptance-tested headless (the house
+rule: no GUI code in the tested path):
+
+  - ROM loading with md5 verification against docs/aquarius/manifest.md5
+  - machine configuration: RAM-pack size, Mini Expander, cart slot
+  - frame loop control: pause, turbo (frames-per-tick multiplier)
+  - screenshots: the greyscale text framebuffer encoded as PNG
+  - state snapshots: state() + RAM/packs/AY/lock, saved as JSON
+  - virtual tape deck: mount a .CAQ (auto-plays into the next CLOAD),
+    record a CSAVE back to .CAQ bytes
+
+`aquarius/frontend_tk.py` is a thin view over this model.
+"""
+
+import base64
+import hashlib
+import json
+import pathlib
+
+from .caq import caq_from_recording, caq_pulses, parse_caq
+from .cassette import TapeDeck
+from .machine import AquariusMachine
+from .png import grey_png
+from .video import TEXT_COLS, TEXT_ROWS, frame_buffer
+
+RAM_PACK_CHOICES = (0, 16, 32, 48)
+
+
+def verify_md5(data: bytes, expected: str) -> bool:
+    return hashlib.md5(data).hexdigest() == expected.lower()
+
+
+class RomError(Exception):
+    """ROM image missing or failed manifest verification."""
+
+
+class AquariusApp:
+    """One configured Aquarius plus its tape deck and run controls."""
+
+    def __init__(self, rom_basic: bytes, chargen: bytes,
+                 ram_pack_kb: int = 0, cart: bytes = None,
+                 mini_expander: bool = False) -> None:
+        self.rom_basic = rom_basic
+        self.chargen = chargen
+        self.ram_pack_kb = ram_pack_kb
+        self.cart = cart
+        self.mini_expander = mini_expander
+        self.paused = False
+        self.turbo = 1                  # frames per tick multiplier
+        self.reset()
+
+    # ---- Construction / verification -------------------------------------
+    @classmethod
+    def from_directory(cls, rom_dir, ram_pack_kb: int = 0,
+                       mini_expander: bool = False,
+                       manifest=None) -> "AquariusApp":
+        """Load + verify the decoded ROM set from `rom_dir`.
+
+        `manifest` is an md5 manifest file (path) with lines of
+        "<md5>  <path>"; entries are matched by basename against the
+        ROM files.  Raises RomError if a file is missing or its hash
+        disagrees with the manifest.
+        """
+        rom_dir = pathlib.Path(rom_dir)
+        if manifest is None:
+            manifest = rom_dir.parent / "docs" / "aquarius" / "manifest.md5"
+        expected = {}
+        for line in pathlib.Path(manifest).read_text().splitlines():
+            parts = line.split()
+            if len(parts) == 2:
+                expected[pathlib.Path(parts[1]).name] = parts[0]
+        rom = {}
+        for name in ("aq.u2", "aq2.u5"):
+            p = rom_dir / name
+            if not p.exists():
+                raise RomError(f"missing ROM image: {p}")
+            data = p.read_bytes()
+            want = expected.get(name)
+            if want and not verify_md5(data, want):
+                raise RomError(
+                    f"{name}: md5 {hashlib.md5(data).hexdigest()} does not "
+                    f"match manifest {want}")
+            rom[name] = data
+        return cls(rom["aq.u2"], rom["aq2.u5"],
+                   ram_pack_kb=ram_pack_kb, mini_expander=mini_expander)
+
+    # ---- Machine ----------------------------------------------------------
+    def reset(self) -> None:
+        self.machine = AquariusMachine(
+            self.rom_basic, self.chargen, ram_pack_kb=self.ram_pack_kb,
+            cart=self.cart, mini_expander=self.mini_expander)
+        self.deck = TapeDeck()
+        self.deck.attach_recorder(self.machine)
+
+    def mount_cart(self, cart: bytes) -> None:
+        self.cart = bytes(cart) if cart is not None else None
+        self.reset()
+
+    def reconfigure(self, ram_pack_kb: int = None,
+                    mini_expander: bool = None) -> None:
+        if ram_pack_kb is not None:
+            if ram_pack_kb not in RAM_PACK_CHOICES:
+                raise ValueError("ram_pack_kb must be one of "
+                                 + ", ".join(map(str, RAM_PACK_CHOICES)))
+            self.ram_pack_kb = ram_pack_kb
+        if mini_expander is not None:
+            self.mini_expander = mini_expander
+        self.reset()
+
+    def tick(self, frames: int = 1) -> int:
+        """One UI tick: `frames` frames unless paused, times `turbo`."""
+        if self.paused:
+            return 0
+        self.machine.run(frames * self.turbo)
+        return frames * self.turbo
+
+    # ---- Screen / capture ---------------------------------------------------
+    def frame_pixels(self) -> bytes:
+        return frame_buffer(self.machine.bus)
+
+    def screenshot_png(self) -> bytes:
+        return grey_png(TEXT_COLS * 8, TEXT_ROWS * 8, self.frame_pixels())
+
+    def screenshot(self, path) -> None:
+        pathlib.Path(path).write_bytes(self.screenshot_png())
+
+    # ---- Snapshots -----------------------------------------------------------
+    def snapshot(self) -> dict:
+        m = self.machine
+        snap = {
+            "version": 1,
+            "cpu": m.state(),
+            "ram": base64.b64encode(bytes(m.bus.ram)).decode(),
+            "software_lock": m.bus.software_lock,
+        }
+        if m.bus.ay is not None:
+            snap["ay_regs"] = list(m.bus.ay.regs)
+        return snap
+
+    def restore_snapshot(self, snap: dict) -> None:
+        m = self.machine
+        m.restore(snap["cpu"])
+        m.bus.ram[:] = base64.b64decode(snap["ram"])
+        m.bus.software_lock = snap["software_lock"]
+        if "ay_regs" in snap and m.bus.ay is not None:
+            for r, v in enumerate(snap["ay_regs"]):
+                m.bus.ay.address_w(r)
+                m.bus.ay.data_w(v)
+
+    def save_snapshot(self, path) -> None:
+        pathlib.Path(path).write_text(json.dumps(self.snapshot()))
+
+    def load_snapshot(self, path) -> None:
+        self.restore_snapshot(json.loads(pathlib.Path(path).read_text()))
+
+    # ---- Tape deck -------------------------------------------------------------
+    def insert_caq(self, caq: bytes) -> str:
+        """Mount a .CAQ tape; it plays into the next CLOAD the ROM
+        performs (auto-play).  Returns the tape's program name."""
+        name, payload = parse_caq(caq)
+        self.deck.play(self.machine, caq_pulses(caq))
+        return name.decode("ascii", "replace")
+
+    def record_caq(self) -> bytes:
+        """Stop-and-eject: the CSAVE recording so far, as .CAQ bytes."""
+        return caq_from_recording(self.deck.recorded_pulses())
+
+
+__all__ = ["AquariusApp", "RomError", "verify_md5", "RAM_PACK_CHOICES"]

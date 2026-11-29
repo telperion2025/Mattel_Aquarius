@@ -1,99 +1,251 @@
-"""Tkinter primary frontend for the Mattel Aquarius emulator (Stage 2/3).
+"""tkinter frontend for the Mattel Aquarius (design-spec §8, primary).
 
-Lazy-import tkinter; headless-testable loop with a StubScreen backend.
+A thin view over aquarius/frontend_model.py: every behaviour lives in
+the model and is acceptance-tested headless; this module only draws
+and forwards events.  tkinter is imported lazily inside main() so the
+module stays importable (and lintable) on hosts without Tk.
 
-The display is the 40x24 text layer: the ASCII string via frame_text, or the
-flat greyscale framebuffer via aquarius.video.frame_bytes.
+Run:  python -m aquarius.frontend_tk [rom_dir]
+
+ROM images come from the decoded resource set (ROM is never committed);
+the model verifies their md5 against docs/aquarius/manifest.md5 on
+load.
+
+[TBD] Visual pass on a display-bearing host: this environment has no
+libtk, so the widget layer is verified only by the model-level tests.
 """
 
 import argparse
-import time
-from typing import Iterator
+import base64
+import pathlib
+import sys
 
-from aquarius.machine import AquariusMachine
-from aquarius.video import TEXT_COLS, TEXT_ROWS, frame_cells
+from .frontend_model import RAM_PACK_CHOICES, AquariusApp, RomError
 
-
-class StubScreen:
-    """Headless backend: captures frame blobs and scripted events."""
-
-    def __init__(self) -> None:
-        self.frames: list = []
-        self.events: list = []
-
-    def pump(self) -> Iterator[tuple]:
-        while self.events:
-            yield self.events.pop(0)
-        yield (None, None)
-
-    def blit(self, pixels) -> None:
-        self.frames.append(bytes(pixels))
-        if len(self.frames) > 600:
-            self.frames.pop(0)
+SCALE = 2                     # screen pixel size
+TICK_MS = 20                  # UI tick (~50 fps worth of model frames)
 
 
-class TkScreen:
-    """Real tkinter window (constructed only when tkinter is importable)."""
+def _pgm_b64(pixels: bytes, w: int, h: int) -> str:
+    """8bpp greyscale buffer -> base64 PGM (what Tk PhotoImage eats)."""
+    header = f"P5\n{w} {h}\n255\n".encode()
+    return base64.b64encode(header + pixels).decode()
 
-    def __init__(self) -> None:
+
+class AquariusWindow:
+    """Main window: screen canvas, menus, status bar, Monitor window."""
+
+    def __init__(self, app: AquariusApp) -> None:
         import tkinter as tk
-        self.root = tk.Tk()
-        self.root.title("Mattel Aquarius")
-        self.canvas = tk.Canvas(self.root, width=TEXT_COLS * 8, height=TEXT_ROWS * 8,
-                                bg="black")
+        from tkinter import filedialog, messagebox, simpledialog
+        self._tk, self._fd, self._mb, self._sd = \
+            tk, filedialog, messagebox, simpledialog
+        self.app = app
+        self.tk = tk.Tk()
+        self.tk.title("Mattel Aquarius")
+        self._monitor = None
+        self._build_screen()
+        self._build_menu()
+        self._build_status()
+        self._bind_keys()
+        self.tk.after(TICK_MS, self._tick)
+
+    # ---- screen ------------------------------------------------------------
+    def _build_screen(self) -> None:
+        from .video import TEXT_COLS, TEXT_ROWS
+        w, h = TEXT_COLS * 8 * SCALE, TEXT_ROWS * 8 * SCALE
+        self.canvas = self._tk.Canvas(self.tk, width=w, height=h,
+                                     bg="black", highlightthickness=0)
         self.canvas.pack()
-        self.textvar = tk.StringVar(value="")
-        self.label = tk.Label(self.root, textvariable=self.textvar, bg="black",
-                              fg="white", font=("courier", 12, "normal"),
-                              width=TEXT_COLS, height=TEXT_ROWS)
-        self.label.pack()
 
-    def pump(self) -> Iterator[tuple]:
-        # tkinter has no poll-friendly pump in this minimal backend; the
-        # widget state is driven by explicit run() frames from the caller.
-        return iter([])
+    def _draw(self) -> None:
+        from .video import TEXT_COLS, TEXT_ROWS
+        px = self.app.frame_pixels()
+        b64 = _pgm_b64(px, TEXT_COLS * 8, TEXT_ROWS * 8)
+        base = self._tk.PhotoImage(data=b64)
+        self._screen_img = base.zoom(SCALE) if SCALE != 1 else base
+        self.canvas.delete("all")
+        self.canvas.create_image(0, 0, anchor="nw",
+                                 image=self._screen_img)
 
-    def blit(self, text: str) -> None:
-        self.textvar.set("\n".join(text.splitlines()[:TEXT_ROWS]))
+    # ---- menu -----------------------------------------------------------------
+    def _build_menu(self) -> None:
+        tk = self._tk
+        m = tk.Menu(self.tk)
+        self.tk.config(menu=m)
 
+        fm = tk.Menu(m, tearoff=0)
+        m.add_cascade(label="File", menu=fm)
+        fm.add_command(label="Mount cartridge...", command=self._mount_cart)
+        fm.add_command(label="Insert tape (.CAQ)...", command=self._insert_tape)
+        fm.add_command(label="Save recording as .CAQ", command=self._save_tape)
+        fm.add_separator()
+        fm.add_command(label="Screenshot (PNG)...", command=self._screenshot)
+        fm.add_command(label="Save snapshot...", command=self._save_snap)
+        fm.add_command(label="Load snapshot...", command=self._load_snap)
+        fm.add_separator()
+        fm.add_command(label="Quit", command=self.tk.destroy)
 
-def frame_text(machine) -> str:
-    """Render the current text layer as newline-joined rows."""
-    rows = []
-    for row in frame_cells(machine.bus):
-        rows.append("".join(
-            chr(ch) if 32 <= ch < 127 else "." for ch, _c in row))
-    return "\n".join(rows)
+        mm = tk.Menu(m, tearoff=0)
+        m.add_cascade(label="Machine", menu=mm)
+        self._ram_var = tk.IntVar(value=self.app.ram_pack_kb)
+        for kb in RAM_PACK_CHOICES:
+            mm.add_radiobutton(label=f"{kb} KB RAM pack" if kb else
+                               "stock 4 KB (no pack)",
+                               variable=self._ram_var, value=kb,
+                               command=lambda kb=kb:
+                               self.app.reconfigure(ram_pack_kb=kb))
+        self._mini_var = tk.BooleanVar(value=self.app.mini_expander)
+        mm.add_checkbutton(label="Mini Expander (AY + hand pads)",
+                           variable=self._mini_var,
+                           command=lambda: self.app.reconfigure(
+                               mini_expander=self._mini_var.get()))
+        mm.add_separator()
+        mm.add_command(label="Reset", command=self._reset)
+        mm.add_checkbutton(label="Pause", command=self._toggle_pause)
+        self._turbo_var = tk.IntVar(value=1)
+        tm = tk.Menu(mm, tearoff=0)
+        for mult in (1, 2, 5, 10, 50):
+            tm.add_radiobutton(label=f"x{mult}", variable=self._turbo_var,
+                               value=mult,
+                               command=lambda v=mult:
+                               setattr(self.app, "turbo", v))
+        mm.add_cascade(label="Turbo", menu=tm)
 
+        mm.add_command(label="Monitor window", command=self._monitor_window)
 
-def run(machine: AquariusMachine, screen, max_frames: int = 0) -> int:
-    """Run the machine until quit or max_frames."""
-    frames = 0
-    running = True
-    while running:
-        events = list(screen.pump())
-        if any(k == "quit" for k, _c in events):
-            running = False
-        machine.run_frame()
-        frames += 1
-        screen.blit(frame_text(machine))
-        if max_frames and frames >= max_frames:
-            running = False
-    return frames
+    def _build_status(self) -> None:
+        self._status = self._tk.Label(self.tk, anchor="w",
+                                      text="Aquarius ready")
+        self._status.pack(fill="x")
+
+    def _bind_keys(self) -> None:
+        # Text keys go through the ROM-derived host map; RETURN/BackSpace
+        # mapped to their Aquarius keys; F10 toggles pause.
+        def on_key(ev):
+            if ev.keysym == "F10":
+                self._toggle_pause()
+                return
+            kb = self.app.machine.bus.keyboard
+            ch = ev.char
+            if ch:
+                kb.press(ch)
+                self.app.tk_pending_release = ch
+        def on_release(ev):
+            kb = self.app.machine.bus.keyboard
+            ch = getattr(self.app, "tk_pending_release", None)
+            if ch:
+                kb.release(ch)
+                self.app.tk_pending_release = None
+        self.tk.bind("<KeyPress>", on_key)
+        self.tk.bind("<KeyRelease>", on_release)
+
+    # ---- commands -----------------------------------------------------------------
+    def _mount_cart(self):
+        p = self._fd.askopenfilename(title="Cartridge image (.bin)")
+        if p:
+            self.app.mount_cart(pathlib.Path(p).read_bytes())
+            self._status.config(text=f"Cartridge mounted: {pathlib.Path(p).name}")
+
+    def _insert_tape(self):
+        p = self._fd.askopenfilename(title="Tape image (.caq)")
+        if p:
+            try:
+                name = self.app.insert_caq(pathlib.Path(p).read_bytes())
+                self._status.config(text=f"Tape mounted: {name} "
+                                          "(auto-plays on CLOAD)")
+            except ValueError as e:
+                self._mb.showerror("Not a CAQ tape", str(e))
+
+    def _save_tape(self):
+        p = self._fd.asksaveasfilename(title="Save recording", defaultextension=".caq")
+        if p:
+            pathlib.Path(p).write_bytes(self.app.record_caq())
+            self._status.config(text=f"Recording saved: {pathlib.Path(p).name}")
+
+    def _screenshot(self):
+        p = self._fd.asksaveasfilename(defaultextension=".png")
+        if p:
+            self.app.screenshot(p)
+
+    def _save_snap(self):
+        p = self._fd.asksaveasfilename(defaultextension=".json")
+        if p:
+            self.app.save_snapshot(p)
+
+    def _load_snap(self):
+        p = self._fd.askopenfilename(title="Snapshot")
+        if p:
+            self.app.load_snapshot(p)
+
+    def _reset(self):
+        self.app.reset()
+        self._status.config(text="Machine reset")
+
+    def _toggle_pause(self):
+        self.app.paused = not self.app.paused
+        self._status.config(text="paused" if self.app.paused else "running")
+
+    # ---- monitor --------------------------------------------------------------
+    def _monitor_window(self):
+        if self._monitor is None or not self._monitor.winfo_exists():
+            self._monitor = self._tk.Toplevel(self.tk)
+            self._monitor.title("Monitor")
+            self._mon_text = self._tk.Text(self._monitor, font=("Menlo", 10),
+                                           width=72, height=28)
+            self._mon_text.pack()
+        self._update_monitor()
+
+    def _update_monitor(self):
+        if self._monitor is None or not self._monitor.winfo_exists():
+            return
+        from .disasm import disasm
+        m = self.app.machine
+        c = m.cpu
+        pc = c.pc
+        bus = m.bus
+        window = bytes(bus.read(pc + k) for k in range(32))
+        regs = (f"PC {pc:04X}  SP {c.sp:04X}  IX {c.ix:04X}  IY {c.iy:04X}\n"
+                f"A {c.a:02X} F {c.f:02X} B {c.b:02X} C {c.c:02X} "
+                f"D {c.d:02X} E {c.e:02X} H {c.h:02X} L {c.l:02X}  "
+                f"frame {m.frames}\n\n")
+        code = "\n".join(disasm(window, pc, 10))
+        ram = bus.ram
+        dump = "\n".join(
+            f"{0x3000 + o:04X}  " + " ".join(f"{b:02X}" for b in ram[o:o + 16])
+            for o in range(0, 0x1000, 16))
+        self._mon_text.delete("1.0", "end")
+        self._mon_text.insert("end", regs + code + "\n\nRAM $3000:\n" + dump)
+
+    # ---- loop --------------------------------------------------------------------
+    def _tick(self):
+        self.app.tick(1)
+        self._draw()
+        if self._monitor is not None:
+            self._update_monitor()
+        self.tk.after(TICK_MS, self._tick)
+
+    def run(self) -> None:
+        self.tk.mainloop()
 
 
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description="Mattel Aquarius (tkinter frontend)")
-    ap.add_argument("rom", help="8 KB BASIC ROM image (user-supplied)")
-    ap.add_argument("--charset", default=None)
-    ap.add_argument("--frames", type=int, default=0, help="run N frames then exit")
-    args = ap.parse_args(argv)
-    rom = open(args.rom, "rb").read()
-    chargen = open(args.charset or "decoded/roms/aq2.u5", "rb").read()
-    machine = AquariusMachine(rom, chargen, ram_pack_kb=0, cart=None, rom_variant="s2")
-    screen = StubScreen()
-    n = run(machine, screen, max_frames=args.frames) if args.frames else 300
-    print(f"frames rendered: {n}")
+    argv = sys.argv[1:] if argv is None else argv
+    parser = argparse.ArgumentParser(description="Mattel Aquarius emulator")
+    parser.add_argument("rom_dir", nargs="?", default="decoded/roms",
+                        help="directory with the decoded ROM images")
+    parser.add_argument("--ram-pack", type=int, default=0,
+                        choices=RAM_PACK_CHOICES)
+    parser.add_argument("--mini-expander", action="store_true")
+    args = parser.parse_args(argv)
+    try:
+        app = AquariusApp.from_directory(
+            args.rom_dir, ram_pack_kb=args.ram_pack,
+            mini_expander=args.mini_expander)
+    except (RomError, FileNotFoundError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    AquariusWindow(app).run()
     return 0
 
 
