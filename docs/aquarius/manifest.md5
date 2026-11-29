@@ -21,3 +21,5 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 # Rebuild from source: python3 -m synth.build  (must reproduce these md5s).
 8bd218db144e64546936b52cd3dece3a  decoded/roms/synth.u2
 e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
+# [C 2026-11-29] Stage 10: the 16 KB product = monitor || language bank
+a8ffe3dcbb21ddacfa47e57270d441b5  decoded/roms/synth16.u2

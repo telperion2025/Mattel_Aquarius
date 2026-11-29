@@ -45,10 +45,11 @@ class AquariusMachine:
 
     def __init__(self, rom_basic: bytes, chargen: bytes, ram_pack_kb: int = 0,
                  cart: bytes = None, rom_variant: str = "s1",
-                 mini_expander: bool = False, no_rom: bool = False) -> None:
+                 mini_expander: bool = False, no_rom: bool = False,
+                 lang_rom: bytes = None) -> None:
         self.bus = AquariusBus(rom_basic, chargen, ram_pack_kb=ram_pack_kb,
                                 cart=cart, mini_expander=mini_expander,
-                                no_rom=no_rom)
+                                no_rom=no_rom, lang_rom=lang_rom)
         self.cpu = AquariusCPU(self.bus)
         self.rom_variant = rom_variant        # "s1" (default) or "s2"
         self.total_tstates = 0

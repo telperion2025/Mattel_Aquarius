@@ -21,9 +21,12 @@ class TestVariants(unittest.TestCase):
 
     def test_variant_tables(self):
         from aquarius.frontend_model import ROM_VARIANTS, _CHARGEN_FILES, _ROM_FILES
-        self.assertEqual(ROM_VARIANTS, ("s1", "s2", "synth"))
+        # [C 2026-11-29] Stage 10 adds "synth16" (16 KB product)
+        self.assertEqual(ROM_VARIANTS, ("s1", "s2", "synth", "synth16"))
         self.assertEqual(_ROM_FILES["synth"], "synth.u2")
+        self.assertEqual(_ROM_FILES["synth16"], "synth16.u2")
         self.assertEqual(_CHARGEN_FILES["synth"], "synth2.u5")
+        self.assertEqual(_CHARGEN_FILES["synth16"], "synth2.u5")
         self.assertEqual(_CHARGEN_FILES["s1"], "aq2.u5")
 
     def test_bogus_variant_rejected(self):

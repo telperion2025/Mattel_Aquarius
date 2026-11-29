@@ -58,14 +58,22 @@ listing) and the S2 BASIC ROM dump itself. So:
 
 ## Architecture decisions [S]
 
-- **ROM size:** the synthetic ROM grows past 8 KB (Andrew's choice).
-  Hardware-fidelity caveat, stated openly in the README: the real
-  Aquarius ROM area is 8 KB ($0000-$1FFF); a larger synthetic image
-  is an **emulator configuration** the real hardware never had. The
-  emulator's memory model gets a `rom_size` derived from the image;
-  mapping stays at $0000 upward. The 8 KB Stage 9 image remains
-  buildable as its own target (`synth.u2` unchanged; the BASIC build
-  is a separate, larger image).
+- **Product split (Andrew's decision, 2026-11-29 [C], supersedes the
+  original "one ROM grows" reading):** the 8 KB monitor product stays a
+  product with a byte-identical guarantee (its sha256 is pinned in
+  tests).  The 16 KB product is a SEPARATE image, `synth16.u2`:
+  monitor (low 8 KB, $0000-$1FFF, identical bytes) || language bank
+  (high 8 KB).  The language bank maps at $A000-$BFFF, the machine's
+  second cartridge window, entered from the unchanged monitor via
+  `CALL A000`.  This avoids the ROM-size collision entirely (the real
+  ROM area is 8 KB and $3000+ must stay RAM for the program text), uses
+  only a real Aquarius window, and leaves the $C000 cartridge slot
+  untouched.  The bank currently holds the Stage 10C entry stub
+  (`synth/basic_stub.asm`): "SYNTH BASIC 0.1", a not-yet-implemented
+  notice, and return to the monitor.  Emulator support: optional
+  `lang_rom` (8 KB) on the bus, overriding $A000-$BFFF only when
+  mounted (stock expansion-RAM behaviour otherwise); frontend variant
+  `synth16` splits the 16 KB file at build/manifest boundaries.
 - **Interpreter core:** classic Microsoft-style design (crunch on
   entry, linked line list in RAM, expression stack in RAM, RND and
   float arithmetic ours). Floats: 4-byte Microsoft Binary Format

@@ -82,12 +82,16 @@ def _load_verified(rom_dir: pathlib.Path, name: str, expected: dict) -> bytes:
     return data
 
 
-ROM_VARIANTS = ("s1", "s2", "synth")
-_ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2", "synth": "synth.u2"}
+ROM_VARIANTS = ("s1", "s2", "synth", "synth16")
+_ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2", "synth": "synth.u2",
+              "synth16": "synth16.u2"}
 # [C 2026-11-29] Stage 9: "synth" selects the project's own clean-room
 # ROM images (synth.u2 + synth2.u5, built by synth/build.py, distributed
 # as .b64 under synth/dist/ and decoded into the ROM directory).
-_CHARGEN_FILES = {"s1": "aq2.u5", "s2": "aq2.u5", "synth": "synth2.u5"}
+# [C 2026-11-29] Stage 10: "synth16" is the 16 KB product: monitor
+# (low 8 KB, $0000) + language bank (high 8 KB, mapped $A000-$BFFF).
+_CHARGEN_FILES = {"s1": "aq2.u5", "s2": "aq2.u5", "synth": "synth2.u5",
+                  "synth16": "synth2.u5"}
 
 
 class RomError(Exception):
@@ -101,7 +105,7 @@ class AquariusApp:
                  ram_pack_kb: int = 0, cart: bytes = None,
                  mini_expander: bool = False,
                  no_rom: bool = False, rom_variant: str = "s1",
-                 rom_dir=None) -> None:
+                 rom_dir=None, lang_rom: bytes = None) -> None:
         # [C] Stage 8 (design-spec §8 TBD #4): with no_rom=True the app
         # runs the documented no-ROM shell -- a real machine model
         # (floating bus, pc pinned at $38) plus an emulator-side banner
@@ -109,6 +113,7 @@ class AquariusApp:
         # later (reconfigure_roms) turns it into a normal machine.
         self.no_rom = no_rom
         self.rom_basic = rom_basic
+        self.lang_rom = lang_rom        # [C 2026-11-29] Stage 10: BASIC bank
         self.rom_dir = rom_dir          # [C 2026-11-29] Stage 9: remembered for variant switching
         self.chargen = chargen
         self.rom_variant = rom_variant
@@ -141,16 +146,26 @@ class AquariusApp:
         expected = _load_manifest(manifest)
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
         chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
+        # [C 2026-11-29] Stage 10: the 16 KB product carries its own
+        # language bank in the high 8 KB of the file
+        lang_rom = None
+        if rom_variant == "synth16":
+            if len(rom) != 16384:
+                raise RomError(
+                    f"synth16.u2 must be exactly 16384 bytes, got {len(rom)}")
+            lang_rom = rom[8192:]
+            rom = rom[:8192]
         return cls(rom, chargen, ram_pack_kb=ram_pack_kb,
                    mini_expander=mini_expander, rom_variant=rom_variant,
-                   rom_dir=rom_dir)
+                   rom_dir=rom_dir, lang_rom=lang_rom)
 
     # ---- Machine ----------------------------------------------------------
     def reset(self) -> None:
         self.machine = AquariusMachine(
             self.rom_basic, self.chargen, ram_pack_kb=self.ram_pack_kb,
             cart=self.cart, mini_expander=self.mini_expander,
-            no_rom=self.no_rom, rom_variant=self.rom_variant)
+            no_rom=self.no_rom, rom_variant=self.rom_variant,
+            lang_rom=self.lang_rom)
         self.deck = TapeDeck()
         self.deck.attach_recorder(self.machine)
         if self.no_rom:
@@ -213,7 +228,15 @@ class AquariusApp:
         expected = _load_manifest(manifest)
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
         chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
+        lang_rom = None                   # [C 2026-11-29] Stage 10
+        if rom_variant == "synth16":
+            if len(rom) != 16384:
+                raise RomError(
+                    f"synth16.u2 must be exactly 16384 bytes, got {len(rom)}")
+            lang_rom = rom[8192:]
+            rom = rom[:8192]
         self.rom_basic = rom
+        self.lang_rom = lang_rom          # [C 2026-11-29] Stage 10
         self.chargen = chargen
         self.rom_variant = rom_variant
         self.rom_dir = rom_dir          # [C 2026-11-29] Stage 9
