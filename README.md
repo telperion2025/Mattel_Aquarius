@@ -21,6 +21,9 @@ ROM exists so the project ships its own bootable system image
   expectations, optional ZEXALL runner, the manual tkinter pass checklist)
 - Stage 9 spec (synthetic ROM, release gate #2):
   `docs/aquarius/stage-9.md`
+- Stage 10 spec (clean-room BASIC, post-0.99 development):
+  `docs/aquarius/stage-10.md`; the tokenized BASIC tape format it
+  targets is documented in `docs/aquarius/basic-format.md`
 - CI: `.github/workflows/tests.yml` runs the unittest suite on Python
   3.12 and 3.13
 
