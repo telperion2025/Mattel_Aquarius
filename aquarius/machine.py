@@ -97,6 +97,7 @@ class AquariusMachine:
         while self.total_tstates < budget:
             dt = self.cpu.step()
             self.total_tstates += dt
+            self.bus.tstates = self.total_tstates   # clock for tape recorders
             if hasattr(self.bus, "tick"):
                 self.bus.tick(dt)     # advance tape-input (EAR) playback
         self.frames += 1

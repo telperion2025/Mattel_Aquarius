@@ -80,30 +80,49 @@ class AquariusBus:
         # ---- Software lock ($FF write-only XOR pattern) -------------------
         self.software_lock = 0x00
         # ---- Tape input (EAR) playback queue --------------------------------
+        self.tstates = 0                       # machine clock, for recorders
         self._tape_in: list = []               # [(duration_T, level), ...]
         self._tape_in_i = 0
         self._tape_in_left = 0
-        self.ear_level = 1                     # cassette input polarity
+        self._tape_armed = False               # start playing at first $FC read
+        self.ear_level = 0                     # cassette input polarity
         # ---- Keyboard (delegated to aquarius.keyboard) -------------------
         from aquarius.keyboard import KeyboardMatrix
         self.keyboard = KeyboardMatrix()
 
     # ---- Tape input ---------------------------------------------------------
     def set_tape_input(self, pulses) -> None:
-        """Queue (duration_T, level) pulses as the tape-input (EAR) signal."""
+        """Queue (duration_T, level) pulses as the tape-input (EAR) signal.
+
+        Playback does not start immediately: it is armed by the first read
+        of port $FC (see aquarius/ports.py), which is the moment the ROM's
+        tape routines actually begin sampling -- nothing else reads $FC.
+        """
         self._tape_in = [(int(d), int(lv) & 1) for d, lv in pulses]
         self._tape_in_i = 0
         self._tape_in_left = 0
+        self._tape_armed = False
+        self.ear_level = 0
+        self.tape_level = 0
         if self._tape_in:
             self._tape_in_left = self._tape_in[0][0]
-            self.ear_level = self._tape_in[0][1]
+
+    def arm_tape(self) -> None:
+        """Start tape playback (called on the first $FC read)."""
+        if not self._tape_armed:
+            self._tape_armed = True
+            if self._tape_in:
+                self.ear_level = self._tape_in[0][1]
+                self.tape_level = self.ear_level
 
     def tick(self, dt: int) -> None:
         """Advance tape-input playback by ``dt`` T-states."""
+        if not self._tape_armed:
+            return
         pulses = self._tape_in
         while True:
             if self._tape_in_i >= len(pulses):
-                return
+                break
             if self._tape_in_left == 0:
                 d, lv = pulses[self._tape_in_i]
                 if d <= 0:
@@ -112,12 +131,13 @@ class AquariusBus:
                 self._tape_in_left = d
                 self.ear_level = lv
             if dt <= 0:
-                return
+                break
             take = min(dt, self._tape_in_left)
             self._tape_in_left -= take
             dt -= take
             if self._tape_in_left == 0:
                 self._tape_in_i += 1
+        self.tape_level = self.ear_level
 
     # ---- Memory ----------------------------------------------------------
     def read(self, addr: int) -> int:
