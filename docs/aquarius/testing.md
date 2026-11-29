@@ -1,23 +1,25 @@
 # Testing the Mattel Aquarius emulator
 
-**Status:** complete (2026-11-29) — 99 tests, ~2 minutes, all green at
+**Status:** complete (2026-11-29) — 132 tests, ~3 minutes, all green at
 HEAD. This is the testing guide for the whole suite: how to run it,
 what each stage's tests prove, and the one manual pass that remains.
 
 ## Running the suite
 
 Prerequisites: Python 3 (stdlib only — no third-party packages, no
-native dependencies, no display), and the decoded resource set:
+native dependencies, no display), and a user-supplied ROM set (see
+`docs/aquarius/media.md`):
 
 ```
-python3 tools/decode_resources.py     # one-time; verifies md5s
+python3 tools/verify_roms.py decoded/roms   # aq.u2 + aq2.u5
 python3 -m unittest discover -s tests
 ```
 
-Everything (ROMs, cart dumps, tape images) lives in `resources/` as
-base64 text and decodes into `decoded/`. Tests that need the decoded
-set are `skipUnless`-guarded, so the suite also runs (degraded) on a
-bare checkout; a full green run requires the decode step.
+No ROMs, cart dumps, or tape images are distributed with the repository.
+Place your copies in `decoded/roms/` (or pass another directory to the
+frontend). Tests that need them are `skipUnless`-guarded, so the suite
+also runs (degraded) on a bare checkout; a full green run needs the two
+required ROMs.
 
 Single stage, verbose:
 
@@ -25,7 +27,7 @@ Single stage, verbose:
 python3 -m unittest tests.test_aquarius_stage4 -v
 ```
 
-Expected: `Ran 99 tests ... OK`, about two minutes on a laptop (the
+Expected: `Ran 132 tests ... OK`, about three minutes on a laptop (the
 cart boots and cassette round trips dominate).
 
 ## Acceptance philosophy
@@ -111,8 +113,8 @@ Checklist:
 
 ## Interpreting failures
 
-- Missing decoded resources → a wall of skips, not failures. Run
-  `tools/decode_resources.py`.
+- Missing user-supplied ROMs → a wall of skips, not failures. See
+  `docs/aquarius/media.md` and run `tools/verify_roms.py decoded/roms`.
 - Anything asserting a specific screen string failing with a near-miss
   usually means typing was too fast: the debounce expectations above
   are floor values, not decoration.

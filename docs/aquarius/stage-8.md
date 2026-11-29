@@ -1,7 +1,8 @@
 # Stage 8 — The no-ROM shell (design-spec §8 TBD #4, closed)
 
 **Status:** complete (2026-11-29) — the frontend now starts without
-ROM images and recovers with verified ones. 99/99 tests green.
+ROM images and recovers with verified ones. Full suite green
+(132 tests at the time of writing).
 
 ## The shell is a real machine model
 

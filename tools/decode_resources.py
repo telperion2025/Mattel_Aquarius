@@ -1,15 +1,17 @@
 #!/usr/bin/env python3
-"""Decode the base64 resource files in resources/ into decoded/ and verify MD5s.
+"""Verify the repository's reference resources and decode any .b64 files.
 
-Binary resources (ROMs, tape images, emulators) are stored in this repo as
-base64 text because the initial bulk commit was made
-through a text-only API.
-Run this script once after cloning:
+The repository does not distribute ROMs, cartridge dumps, or tape images;
+supply those yourself (see docs/aquarius/media.md) and verify them with
+`tools/verify_roms.py`. This helper remains for the plain-text reference
+collection and any legacy base64 fixtures under resources/.
+
+Run:
 
     python3 tools/decode_resources.py
 
-Decoded files land under decoded/, mirroring the resources/ tree, and every
-file's MD5 is checked against docs/aquarius/manifest.md5.
+Decoded .b64 files land under decoded/, mirroring the resources/ tree, and
+every file is MD5-checked against docs/aquarius/manifest.md5.
 """
 import base64
 import hashlib
@@ -57,7 +59,8 @@ def main() -> int:
     if failures:
         print(f"\n{len(failures)} file(s) failed verification", file=sys.stderr)
         return 1
-    print("\nAll resources decoded and verified.")
+    print("\nAll present reference resources verified "
+          "(ROM/media are user-supplied; see docs/aquarius/media.md).")
     return 0
 
 

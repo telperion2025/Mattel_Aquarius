@@ -1,10 +1,10 @@
 """Z80 core regression tests (ROM-independent).
 
 Each test pins a real-silicon behaviour that was wrong in this core
-and broke the Jupiter Ace ROM (all found via golden-core lockstep
-diffing and ROM tracing; see docs/jupiter-ace/design-spec.md):
+(originally found via golden-core lockstep diffing and ROM tracing; see
+the shared-core notes in `docs/aquarius/design-spec.md`):
 
- 1. CP: X/Y flags come from the result (a - val), not the operand.
+ 1. CP: X/Y flags come from the operand, not the subtraction result.
  2. ADD HL,rp: N flag is cleared (not preserved).
  3. CCF: carry is COMPLEMENTED, not preserved.
  4. JP/CALL cc for PO/PE/P/M (opcodes 0xE2/0xEA/0xF2/0xFA and

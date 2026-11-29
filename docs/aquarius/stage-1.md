@@ -13,8 +13,8 @@ The Aquarius personality layer that lets the shared Z80 campaign core boot
 the real Microsoft BASIC (subset) ROM and reach the boot splash:
 
 - `aquarius/memory.py` — `AquariusBus`: 64K memory map
-  - `$0000-$1FFF` BASIC ROM (in-repo `resources/roms/*.b64`, S1 `aq.u2`
-    default / S2 `aq_s2.u2`; read-only, 8 KB) [C]
+  - `$0000-$1FFF` BASIC ROM (user-supplied `decoded/roms/aq.u2`, S1
+    default / `aq_s2.u2` S2; read-only, 8 KB) [C]
   - `$2000-$27FF` character generator ROM, bus-visible (read-only, 2 KB) [C]
   - `$3000-$3FFF` 4 KB stock RAM (screen $3000 40x24 char matrix,
     colour $3400 per-cell, system $3800, user $3900+) [C]
@@ -46,17 +46,17 @@ the real Microsoft BASIC (subset) ROM and reach the boot splash:
   ROM col 0 = B=$FE ... col 7 = B=$7F; SHIFT/CTRL are physical keys in
   column 0) [C, corrected with Stage 2 — full detail in `stage-2.md`]
 - `aquarius/machine.py` — `AquariusMachine` scheduler
-  - Z80A 3.5 MHz, NTSC 60 Hz → 58333 T-states/frame [C, corrected
-    2026-11-29 from an earlier 4 MHz/PAL assumption]
+  - Z80A 3.579545 MHz (7.15909 MHz crystal / 2), NTSC 59.6611 Hz →
+    59,998 T-states/frame [C, reconciled against MAME in Stage 7]
   - one maskable INT pulse/frame (IM1, vector $0038) [C/S]
   - vsync window $FD bit 0 (~2.8 ms NTSC = 9800 T) [C]
   - reset state per kernel boot vectors (PC=$0000, SP=$38A0, IM1) [C]
 
 ## Acceptance
 
-- Real decoded BASIC ROM (`resources/roms/aq_s2.u2` + charset `aq2.u5`,
-  MD5-verified via `python3 tools/decode_resources.py`) boots headless.
-- Run 60 frames (60 x 58333 ≈ 3.5M T-states); decode the memory-mapped
+- Real user-supplied BASIC ROM (`decoded/roms/aq_s2.u2` + charset
+  `aq2.u5`, MD5-verified via `python3 tools/verify_roms.py`) boots headless.
+- Run 60 frames (60 x 59,998 ≈ 3.6M T-states); decode the memory-mapped
   text layer; assert boot splash text present: `"BASIC"` and
   `"Press RETURN key to start"`.
 - `tests/test_aquarius_stage1.py` green; `tests/test_z80_regress.py`

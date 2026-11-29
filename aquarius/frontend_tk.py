@@ -7,9 +7,9 @@ module stays importable (and lintable) on hosts without Tk.
 
 Run:  python -m aquarius.frontend_tk [rom_dir]
 
-ROM images come from the decoded resource set (ROM is never committed);
-the model verifies their md5 against docs/aquarius/manifest.md5 on
-load.
+ROM images are user-supplied (see docs/aquarius/media.md); the model
+verifies their md5 against docs/aquarius/manifest.md5 on load. Without
+ROMs the no-ROM shell starts instead.
 
 [TBD] Visual pass on a display-bearing host: this environment has no
 libtk, so the widget layer is verified only by the model-level tests.

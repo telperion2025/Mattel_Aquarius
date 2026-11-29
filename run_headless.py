@@ -1,8 +1,9 @@
-"""Headless runner: boot a real Aquarius ROM image and dump state/screen.
+"""Headless runner: boot a user-supplied Aquarius ROM image and dump state/screen.
 
-ROM policy: ROMs are stored in-repo as base64 text (`resources/roms/*.b64`)
-and decoded by `python3 tools/decode_resources.py`, MD5-verified against
-`docs/aquarius/manifest.md5`; tests refuse to run if decode fails.
+ROM policy: no ROMs are distributed with this repository. Supply `aq.u2` and
+`aq2.u5` (and optional carts/tapes) under `decoded/roms/` or another directory;
+verify them with `python3 tools/verify_roms.py` (see docs/aquarius/media.md).
+The default charset path is `decoded/roms/aq2.u5`.
 
 Usage:
     python run_headless.py decoded/roms/aq_s2.u2 --frames 60 --screen

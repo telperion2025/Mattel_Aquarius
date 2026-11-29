@@ -2,6 +2,11 @@
 
 **Status:** complete — shared Z80 core transplanted verbatim, all tests green.
 
+> 2026-11-29 update: the core and its regression tests have since been
+> repaired and extended (ED/IM/RRD/RLD, indexed INC/DEC, CP/BIT/DAA flags,
+> block-I/O timing). The "unchanged" / "byte-identical" statements below
+> describe the original transplant, not the current tree.
+
 ## What
 
 - Copied `z80/core.py` unchanged from the `telperion2025/jupiter_ace` campaign

@@ -1,7 +1,10 @@
-"""Z80 CPU core for the Jupiter Ace emulator (Stage 0, reused unchanged
-from the TRS-80 Model III emulator's Stage 0 core).
+"""Shared Z80 CPU core (campaign asset).
 
-Everything the real 4 MHz-class Z80 presents to the bus is here:
+Originally transplanted from the Jupiter Ace / TRS-80 Model III Stage 0 core
+and maintained here since.  The bus interface is generic, so the Aquarius
+supplies its own `AquariusBus` without touching this file.
+
+Everything the real Z80 presents to the bus is here:
 
     * full documented instruction set: all 252 documented opcodes,
       the CB/ED/DD/FD/DDCB/FDCB blocks;
@@ -19,22 +22,21 @@ Everything the real 4 MHz-class Z80 presents to the bus is here:
         - DDCB/FDCB: the (IX+d) result is also written into the "destination
           register" of the opcode, including the undocumented duplicated
           forms (e.g. SET 0,(IX+d),B writes B as well);
-    * interrupt handling: maskable INT in IM0/IM1/IM2 with proper two-instruction
-      prefix acceptance, NMI with RETN semantics (iff2 restore), and EI's
-      delayed effect: an interrupt is only recognised *after* the
-      instruction following EI.
+    * interrupt handling: maskable INT with the IM1/IM2 paths (IM 0 is
+      accepted but executed as IM1, which is enough for the Aquarius),
+      NMI with RETN semantics (iff2 restore), and EI's delayed effect: an
+      interrupt is only recognised *after* the instruction following EI.
 
 Timing model
 -------------
 Each opcode carries its official T-state total.  Block instructions record both
 the "one pass" and "repeat" costs so the repeat loop burns the right number
-of cycles (LDIR: 21 T when repeating, 16 when finishing).  Per-M-cycle
-breakdowns (which address is on the bus at which T) are deferred to Stage 1.
+of cycles (LDIR: 21 T when repeating, 16 when finishing).  Instruction-level
+totals are modelled; per-M-cycle bus timing is not.
 
 The core is intentionally bus-agnostic: memory and I/O are methods on the
-`Bus` object handed in at construction.  The Jupiter Ace supplies its own
-`AceBus` (the partially-decoded ROM / video-mirror / echo map) without
-touching this file.
+`Bus` object handed in at construction.  `AquariusBus` (aquarius/memory.py)
+supplies the machine-specific map.
 """
 
 from dataclasses import dataclass, field
@@ -64,10 +66,10 @@ F_S = 0x80  # sign
 class Bus:
     """Default plain 64K RAM bus with stub I/O.
 
-    The Jupiter Ace replaces this with `AceBus` (ace/memory.py):
-    8K ROM at 0x0000, the partially-decoded 0x2000-0x3FFF region with
-    screen/char RAM CPU-priority and video-priority mirrors, the echoed
-    1K user RAM, and expansion packs from 0x4000 up.
+    `AquariusBus` (aquarius/memory.py) replaces this with the real map:
+    8K BASIC ROM at 0x0000, 2K charset ROM at 0x2000, 4K stock RAM at
+    0x3000, expansion packs from 0x4000, and the software-locked cart slot
+    at 0xC000.  The core itself stays machine-agnostic.
     """
 
     ram: bytearray = field(default_factory=lambda: bytearray(0x10000))

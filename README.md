@@ -7,11 +7,23 @@ episode 2, and a candidate Rogue port platform.
 
 - Design specification: `docs/aquarius/design-spec.md`
 - Reference resource collection: `docs/aquarius/resources.md`
-- ROMs / tape images / tech references: `resources/` (binaries stored as
-  base64 text; decode with `python3 tools/decode_resources.py`)
+- Media setup (user-supplied ROMs, cartridges, tapes):
+  `docs/aquarius/media.md`
 - MD5 verification manifest: `docs/aquarius/manifest.md5`
 - Testing guide: `docs/aquarius/testing.md` (suite map, timing
   expectations, the manual tkinter pass checklist)
+
+ROMs, cartridge dumps, and tape images are **not distributed with this
+repository**. Supply your own `aq.u2` + `aq2.u5` (and any cartridges/tapes)
+under `decoded/roms/` or another directory, then verify them with:
+
+```sh
+python3 tools/verify_roms.py decoded/roms
+```
+
+The emulator also has a documented no-ROM shell, so the UI and test suite
+run on a bare checkout. Do not commit media: `.gitignore` excludes the
+usual media directories and `*.caq`.
 
 House conventions: spec before code, [C]/[S]/[TBD] confidence marks,
 Python-first (Numba/Cython escalation only if needed), macOS/Linux targets,
