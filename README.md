@@ -30,3 +30,8 @@ usual media directories and `*.caq`.
 House conventions: spec before code, [C]/[S]/[TBD] confidence marks,
 Python-first (Numba/Cython escalation only if needed), macOS/Linux targets,
 from-scratch cores, no third-party source in the emulator code.
+
+> **Pressingly outstanding:** historical ROM/cartridge/tape blobs remain
+> in Git history on the remote. The current tree is clean, but the history
+> purge and force-push are still required; see
+> `docs/aquarius/legal-cleanup.md`.

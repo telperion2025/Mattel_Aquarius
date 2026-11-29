@@ -81,17 +81,9 @@ source and remain subject to their original authors' rights; see
 ## Repository history (maintainers)
 
 The media blobs formerly stored under `resources/roms/` and
-`resources/tapes/` were removed from the current tree. Existing clones and
-the remote's older Git history still contain them until a coordinated
-history rewrite is performed and force-pushed. Do not re-add media to the
-repository. A typical purge, once the team is ready for a force-push, is:
-
-```sh
-pip install git-filter-repo
-git filter-repo --path resources/roms --path resources/tapes --invert-paths
-git push --force-with-lease origin main
-```
-
-This rewrites every commit hash; coordinate with anyone who has a clone
-before running it.
+`resources/tapes/` were removed from the current tree, but they remain in
+Git history on the remote. **This is a pressing release blocker.** See
+`docs/aquarius/legal-cleanup.md` for the verified purge procedure,
+force-push steps, and collaborator instructions. Do not re-add media to the
+repository.
 
