@@ -21,9 +21,12 @@ Remove these paths from **all** commits, branches, tags, and refs:
 
 - `resources/roms/` (BASIC/charset ROMs, MAME BIOS zip, cartridge dumps)
 - `resources/tapes/` (TOSEC tape/cartridge collection)
+- `resources/tech/AqHex-char-set.txt` (raw ROM hex dump, no grant)
+- `resources/tech/aquarius-chipinfo.txt` (raw ROM byte tables, unclear provenance)
+- `resources/tech/mattpilz-s2-rom-disassembly.html` (unlicensed page copy)
 
-The current tree already has no files in these directories. Do **not**
-re-add media; `.gitignore` covers the usual locations.
+The current tree no longer contains any of these files. Do **not** re-add
+media; `.gitignore` covers the usual locations.
 
 ## Procedure
 
@@ -37,18 +40,25 @@ re-add media; `.gitignore` covers the usual locations.
 3. **Rewrite.** From a fresh clone, with no uncommitted work:
    ```sh
    pip install git-filter-repo
-   git filter-repo --path resources/roms --path resources/tapes --invert-paths
+   git filter-repo \
+     --path resources/roms --path resources/tapes \
+     --path resources/tech/AqHex-char-set.txt \
+     --path resources/tech/aquarius-chipinfo.txt \
+     --path resources/tech/mattpilz-s2-rom-disassembly.html \
+     --invert-paths
    ```
    Without `git-filter-repo`, the equivalent fallback is:
    ```sh
    git filter-branch --force --index-filter \
-     'git rm -r --cached --ignore-unmatch resources/roms resources/tapes' \
+     'git rm -r --cached --ignore-unmatch resources/roms resources/tapes resources/tech/AqHex-char-set.txt resources/tech/aquarius-chipinfo.txt resources/tech/mattpilz-s2-rom-disassembly.html' \
      --prune-empty --tag-name-filter cat -- --all
    ```
 4. **Verify locally.**
    ```sh
-   git log --all --oneline -- resources/roms resources/tapes   # must be empty
-   git rev-list --objects --all | grep -E 'resources/(roms|tapes)' || echo clean
+   git log --all --oneline -- resources/roms resources/tapes \
+     resources/tech/AqHex-char-set.txt resources/tech/aquarius-chipinfo.txt \
+     resources/tech/mattpilz-s2-rom-disassembly.html   # must be empty
+   git rev-list --objects --all | grep -E 'resources/(roms|tapes)|AqHex|chipinfo|mattpilz' || echo clean
    ```
 5. **Force-push everything.**
    ```sh
@@ -75,19 +85,19 @@ re-add media; `.gitignore` covers the usual locations.
 - Cached web pages, search indexes, or third-party archives.
 - The third-party reference audit below.
 
-## Related audit: `resources/tech/` (separate decision)
+## `resources/tech/` decisions
 
-These files are not part of the purge, but their licensing/provenance
-should be settled before a public release:
+The technical references were audited and split by permission. Credits are
+recorded in `resources/tech/CREDITS.md`; the file-level decisions are:
 
-| File | Status |
+| File | Decision |
 |---|---|
-| `aqemu-rom-disassembly.txt` | Kenny Millar's header explicitly permits copying/distribution with credit and contact details; keep the header intact. |
-| `aquarius-faq-digitpress.html` | Copyright Fred Horvat / Sylvain De Chantal; copying allowed if the copyright and contributors sections stay intact and no fee is charged. Verify those sections remain. |
-| `AqHex-char-set.txt` | A hex dump of the Aquarius ROM ("By Kenny Millar") with no redistribution grant; effectively a second copy of the ROM. Treat as high risk. |
-| `aquarius-chipinfo.txt` | Appears to be a raw ROM byte dump with no header/license; provenance needs verification. Treat as high risk. |
-| `mattpilz-s2-rom-disassembly.html` | A web page wrapping Millar's disassembly; the underlying text is freely distributable, but the page markup/scripts and any added annotations are Matt Pilz's work with no explicit license. Prefer linking to the live page. |
+| `aqemu-rom-disassembly.txt` | **Retained with credit.** Kenny Millar's header permits copying/distribution with credit and contact details; the header is intact. |
+| `aquarius-faq-digitpress.html` | **Retained with credit.** Copyright Fred Horvat / Sylvain De Chantal; copying allowed if the copyright and contributors sections stay intact and no fee is charged. The file is unmodified. |
+| `AqHex-char-set.txt` | **Removed from HEAD; link/description only.** Raw ROM hex dump with no redistribution grant. Source: AqEmu archive. |
+| `aquarius-chipinfo.txt` | **Removed from HEAD; link/description only.** Raw ROM byte tables with unclear provenance. Source: AqEmu archive. |
+| `mattpilz-s2-rom-disassembly.html` | **Removed from HEAD; link/description only.** Millar's underlying disassembly is freely distributable with credit, but the page markup/scripts and annotations are Matt Pilz's work with no explicit license. |
 
-The disassembly is used as a behavioural cross-check by the disassembler
-test. If a file is removed or moved outside the repo, make that test
-`skipUnless` the file exists rather than failing.
+The retained disassembly is used as a behavioural cross-check by the
+disassembler test. If it is ever moved outside the repository, that test
+should `skipUnless` the file exists rather than fail.

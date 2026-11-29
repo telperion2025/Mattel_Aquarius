@@ -37,19 +37,26 @@ The expected hash catalogue for the full historical set is kept in
 MAME also catalogues the Aquarius II ("Chess") set (`aquarius2.zip`,
 md5 `7a5f90f6...`); it is out of scope for v1 and is not used here.
 
-## Technical references (`resources/tech/`, plain text)
+## Technical references retained with credit
 
-| File | What it is |
-|---|---|
-| `aquarius-faq-digitpress.html` | The classic Digitpress Aquarius FAQ (history, specs, Aquarius II) |
-| `aquarius-chipinfo.txt` | Chip-level info from the old AqEmu site |
-| `AqHex-char-set.txt` | Character set / hex tables for the charset ROM |
-| `aqemu-rom-disassembly.txt` | Annotated ROM disassembly (AqEmu project) |
-| `mattpilz-s2-rom-disassembly.html` | S2 ROM annotated disassembly (aquarius.mattpilz.com) |
+These are reference reading only, not emulator source. Full credit and
+permission notes live in `resources/tech/CREDITS.md`.
 
-These are reference reading only. They are third-party works and remain
-subject to their original authors' rights; do not redistribute them as if
-they were part of the emulator's source.
+| File | What it is | Credit / terms |
+|---|---|---|
+| `aqemu-rom-disassembly.txt` | Annotated Aquarius ROM disassembly | Kenny Millar, 2000. Header permits copying/distribution with credit and contact details; kept intact. |
+| `aquarius-faq-digitpress.html` | The classic Digitpress Aquarius FAQ | Copyright 2000 Fred Horvat and Sylvain De Chantal. Copying allowed if copyright/contributors sections remain intact and no fee is charged; file is unmodified. |
+
+## External technical references (not stored)
+
+These are linked rather than redistributed because their licensing or
+provenance does not permit a clean in-repo copy:
+
+| Reference | Description | Link |
+|---|---|---|
+| AqEmu character-set hex dump (`AqHex-char-set.txt`) | Kenny Millar's hex dump of the Aquarius ROM; effectively a second ROM copy and carries no redistribution grant. | [AqEmu archive](https://archive.kontek.net/aqemu.classicgaming.gamespy.com/Files/) |
+| AqEmu chip/ROM tables (`aquarius-chipinfo.txt`) | Old AqEmu chip and ROM byte tables; provenance/license unclear. | [AqEmu archive](https://archive.kontek.net/aqemu.classicgaming.gamespy.com/Files/) |
+| Matt Pilz S2 disassembly viewer | Web viewer of Millar's S2 disassembly; the page markup/scripts and annotations are Matt Pilz's work with no explicit redistribution license. | [aquarius.mattpilz.com/s2-disassembly.php](https://aquarius.mattpilz.com/s2-disassembly.php) |
 
 ## Reference material not stored in-repo
 
