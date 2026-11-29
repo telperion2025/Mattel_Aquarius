@@ -24,7 +24,6 @@ import zlib
 from .caq import caq_from_recording, caq_pulses, parse_caq
 from .cassette import TapeDeck
 from .machine import AquariusMachine
-from .png import grey_png
 from .video import TEXT_COLS, TEXT_ROWS, frame_buffer, frame_buffer_colour
 
 RAM_PACK_CHOICES = (0, 16, 32, 48)
@@ -74,6 +73,8 @@ class AquariusApp:
         self.mini_expander = mini_expander
         self.paused = False
         self.turbo = 1                  # frames per tick multiplier
+        self.audio_enabled = False
+        self.audio = None
         self.reset()
 
     # ---- Construction / verification -------------------------------------
@@ -126,6 +127,27 @@ class AquariusApp:
         self.deck.attach_recorder(self.machine)
         if self.no_rom:
             self._draw_shell_banner()
+        if self.audio_enabled:
+            self._attach_audio()
+
+    def _attach_audio(self) -> None:
+        from .sound import AudioEngine
+        self.audio = AudioEngine(self.machine.bus)
+        self.machine.audio = self.audio
+
+    def enable_audio(self):
+        """Attach an AudioEngine and return it (idempotent)."""
+        if self.audio is None:
+            self.audio_enabled = True
+            self._attach_audio()
+        return self.audio
+
+    def disable_audio(self) -> None:
+        self.audio_enabled = False
+        if self.audio is not None:
+            self.audio.drain()
+        self.audio = None
+        self.machine.audio = None
 
     def _draw_shell_banner(self) -> None:
         """Emulator-side banner for the no-ROM shell (documented: this is
