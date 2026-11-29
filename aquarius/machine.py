@@ -75,6 +75,7 @@ class AquariusMachine:
         cpu.ix = 0x0000; cpu.iy = 0x0000
         cpu.i = 0x0000
         cpu.r = 0x00
+        cpu.wz = 0x0000
         cpu._ei_pending = False
         cpu._ei_waited = False
         cpu.int_line = False
@@ -160,7 +161,7 @@ class AquariusMachine:
             "h": c.h, "l": c.l, "af": c.get_af(), "bc": c.get_bc(),
             "de": c.get_de(), "hl": c.get_hl(),
             "ix": c.ix, "iy": c.iy, "sp": c.sp, "pc": c.pc,
-            "i": c.i, "r": c.r, "im": c.im, "halted": c.halted,
+            "i": c.i, "r": c.r, "wz": c.wz, "im": c.im, "halted": c.halted,
             "iff1": c.iff1, "iff2": c.iff2, "int_line": c.int_line,
             "int_pending": self._int_pending,
             "total_tstates": self.total_tstates, "frames": self.frames,
@@ -182,6 +183,7 @@ class AquariusMachine:
         c.ix = state["ix"]; c.iy = state["iy"]
         c.sp = state["sp"]; c.pc = state["pc"]
         c.i = state["i"]; c.r = state["r"]; c.im = state["im"]
+        c.wz = state.get("wz", 0)
         c.halted = state["halted"]
         c.iff1 = state.get("iff1", False)
         c.iff2 = state.get("iff2", False)
