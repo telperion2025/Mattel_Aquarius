@@ -1,6 +1,6 @@
 # Testing the Mattel Aquarius emulator
 
-**Status:** complete (2026-11-29) — 168 tests, ~2 minutes, all green at
+**Status:** complete (2026-11-29) — 169 tests, ~2 minutes, all green at
 HEAD. This is the testing guide for the whole suite: how to run it,
 what each stage's tests prove, and the one manual pass that remains.
 
@@ -27,7 +27,7 @@ Single stage, verbose:
 python3 -m unittest tests.test_aquarius_stage4 -v
 ```
 
-Expected: `Ran 168 tests ... OK`, about two minutes on a laptop (the
+Expected: `Ran 169 tests ... OK`, about two minutes on a laptop (the
 cart boots and cassette round trips dominate).
 
 ## Acceptance philosophy
@@ -105,7 +105,8 @@ calibrated numbers matter if you touch timing:
 
 The widget layer (`aquarius/frontend_tk.py`) cannot be tested here:
 it needs a display and libtk, and the sandbox forbids package
-installs. It is a thin view over the model, and everything it calls
+installs. Host audio is optional: install `pygame` to enable
+`pygame.mixer` playback; without it the frontend runs silently. It is a thin view over the model, and everything it calls
 is covered headless — but it deserves one manual pass on a
 display-bearing host:
 
@@ -129,6 +130,9 @@ Checklist:
    trips a typed program.
 7. Start with an empty ROM directory: the no-ROM shell banner appears;
    File > Load ROM directory verifies and boots the real machine.
+8. With `pygame` installed, load a sound-producing cart (TRON) and
+   confirm AY + 1-bit speaker audio; without pygame, confirm the UI
+   still runs silently.
 
 ## Interpreting failures
 

@@ -330,6 +330,16 @@ class TestFrontendModel(unittest.TestCase):
         self.assertEqual(app2.machine.bus.tape_state(), bus.tape_state())
         self.assertEqual(app2.deck.state(), app.deck.state())
 
+    def test_snapshot_clears_stale_audio(self):
+        app = self._app()
+        app.enable_audio()
+        app.machine.run_frame()
+        snap = app.snapshot()
+        app.machine.run_frame()
+        self.assertGreater(app.audio.pending_samples(), 0)
+        app.restore_snapshot(snap)
+        self.assertEqual(app.audio.pending_samples(), 0)
+
     def test_snapshot_save_load(self):
         import tempfile
         app = self._app()

@@ -60,6 +60,9 @@ def _load_manifest(manifest=None) -> dict:
         raise RomError(f"cannot read manifest {manifest}: {e}") from e
     expected = {}
     for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
         parts = line.split()
         if len(parts) == 2:
             expected[pathlib.Path(parts[1]).name] = parts[0].lower()
@@ -267,6 +270,10 @@ class AquariusApp:
 
     def restore_snapshot(self, snap: dict) -> None:
         m = self.machine
+        # Snapshot state is at an instruction boundary; pending host audio
+        # from before the restore would be stale, so discard it.
+        if self.audio is not None:
+            self.audio.drain()
         if "expansion" in snap and len(snap["expansion"]) != \
                 len(m.bus.expansion_state()):
             raise ValueError(
