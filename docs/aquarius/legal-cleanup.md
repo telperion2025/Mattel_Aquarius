@@ -30,6 +30,15 @@ media; `.gitignore` covers the usual locations.
 
 ## Procedure
 
+**2026-11-29 [C]:** the manual procedure below is now executable.
+Run `tools/purge_media_history.sh` (dry run first, then with `--push`);
+it performs steps 2-7 itself on a fresh self-made clone, with a bundle
+backup, the `tools/check_media_history.sh` verifier (path check plus an
+md5 content check against every removed media hash in
+`docs/aquarius/manifest.md5`, so renamed copies are caught too), and the
+test suite as push gates. The manual commands are retained below as the
+reference explanation of exactly what the script does.
+
 1. **Coordinate.** History rewriting changes every commit hash. Tell
    everyone with a clone to stop pushing and re-clone afterwards. Merge
    or close open PRs first; PR refs are separate from branch refs.
