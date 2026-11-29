@@ -754,6 +754,85 @@ class TestBlockIoFlags(unittest.TestCase):
         self.assertEqual(cpu.f & F_N, 0)
 
 
+class TestIncDecFlags(unittest.TestCase):
+    def _run(self, opcode, value, flags=0):
+        cpu, _ = make_cpu([opcode, 0x76])
+        cpu.a = value
+        cpu.f = flags
+        cpu.step()
+        return cpu
+
+    def test_inc_pv_at_signed_boundary(self):
+        self.assertEqual(self._run(0x3C, 0x7F).f & F_PV, F_PV)   # INC A
+        self.assertEqual(self._run(0x3C, 0x80).f & F_PV, 0)
+
+    def test_dec_pv_at_signed_boundary(self):
+        self.assertEqual(self._run(0x3D, 0x80).f & F_PV, F_PV)   # DEC A
+        self.assertEqual(self._run(0x3D, 0x81).f & F_PV, 0)
+
+
+class TestIndexedAddUsesIndex(unittest.TestCase):
+    def test_add_ix_ix(self):
+        cpu, _ = make_cpu([0xDD, 0x29, 0x76])
+        cpu.ix = 0x1234
+        cpu.h, cpu.l = 0xFFFF, 0xFFFF
+        cpu.step()
+        self.assertEqual(cpu.ix, 0x2468)
+
+    def test_add_iy_iy(self):
+        cpu, _ = make_cpu([0xFD, 0x29, 0x76])
+        cpu.iy = 0x0100
+        cpu.h, cpu.l = 0xFFFF, 0xFFFF
+        cpu.step()
+        self.assertEqual(cpu.iy, 0x0200)
+
+
+class TestLdiLddFlags(unittest.TestCase):
+    def test_ldi_preserves_sz_and_sets_pv(self):
+        cpu, bus = make_cpu([0xED, 0xA0, 0x76], {0x2000: 0x00})
+        cpu.h, cpu.l = 0x20, 0x00
+        cpu.d, cpu.e = 0x30, 0x00
+        cpu.b, cpu.c = 0x00, 0x02       # BC becomes 1 after the op
+        cpu.a = 0x00
+        cpu.f = F_S | F_Z | F_H | F_N | F_C
+        cpu.step()
+        self.assertEqual(cpu.f & (F_S | F_Z), F_S | F_Z)
+        self.assertEqual(cpu.f & F_PV, F_PV)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & (F_H | F_N), 0)
+
+    def test_ldd_preserves_sz(self):
+        cpu, bus = make_cpu([0xED, 0xA8, 0x76], {0x2000: 0x00})
+        cpu.h, cpu.l = 0x20, 0x00
+        cpu.d, cpu.e = 0x30, 0x00
+        cpu.b, cpu.c = 0x00, 0x02
+        cpu.f = F_S | F_Z | F_C
+        cpu.step()
+        self.assertEqual(cpu.f & (F_S | F_Z), F_S | F_Z)
+        self.assertEqual(cpu.f & F_PV, F_PV)
+
+
+class TestBlockTransferXYFlags(unittest.TestCase):
+    def test_ldi_xy_come_from_a_plus_value(self):
+        cpu, bus = make_cpu([0xED, 0xA0, 0x76], {0x2000: 0x02})
+        cpu.h, cpu.l = 0x20, 0x00
+        cpu.d, cpu.e = 0x30, 0x00
+        cpu.b, cpu.c = 0x00, 0x02
+        cpu.a, cpu.f = 0x00, 0
+        cpu.step()
+        # q = 2: F5 = q bit 1, F3 = q bit 3.
+        self.assertEqual(cpu.f & (F3 | F5), F5)
+
+    def test_cpi_xy_come_from_corrected_result(self):
+        cpu, bus = make_cpu([0xED, 0xA1, 0x76], {0x2000: 0x00})
+        cpu.h, cpu.l = 0x20, 0x00
+        cpu.b, cpu.c = 0x00, 0x02
+        cpu.a, cpu.f = 0x02, 0
+        cpu.step()
+        # result 2, no half borrow: F5 = bit 1, F3 = bit 3.
+        self.assertEqual(cpu.f & (F3 | F5), F5)
+
+
 if __name__ == "__main__":
     unittest.main()
 
