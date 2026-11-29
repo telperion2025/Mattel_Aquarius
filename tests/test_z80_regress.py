@@ -11,9 +11,20 @@ diffing and ROM tracing; see docs/jupiter-ace/design-spec.md):
     0xE4/0xEC/0xF4/0xFC) exist and test PV/S correctly.
  5. LD r,(IX/IY+d) and LD (IX/IY+d),r use the REAL H/L as the other
     operand; only pure reg-reg moves remap H/L to IXH/IxL.
+ 6. ED 47/4F/57/5F are LD I,A / LD R,A / LD A,I / LD A,R; the IM
+    opcode slots are 46/4E/66/6E=IM0, 56/76=IM1, 5E/7E=IM2; ED 67/6F
+    are RRD/RLD.
+ 7. INC/DEC (IX/IY+d) resolve the displacement once.
+ 8. INI/IND/OUTI/OUTD are 16 T (21 T repeating), not 12 T.
 """
 
+import pathlib
+import sys
 import unittest
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
 from z80.core import Z80
 
@@ -213,10 +224,6 @@ class TestIndexedLdRealRegisters(unittest.TestCase):
         self.assertEqual((cpu.ix >> 8) & 0xFF, 0x5A)
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class TestIndexedImmediateStore(unittest.TestCase):
     """DD/FD 36 d n must fetch the displacement before the immediate."""
 
@@ -286,3 +293,173 @@ class TestRetConditions(unittest.TestCase):
         for opcode, f, taken in cases:
             with self.subTest(opcode=hex(opcode), f=hex(f)):
                 self._ret_case(opcode, f, taken)
+
+
+class TestEdLoadRegisters(unittest.TestCase):
+    """ED 47/4F/57/5F: the I/R load group (previously permuted)."""
+
+    def test_ld_i_a(self):
+        cpu, _ = make_cpu([0xED, 0x47, 0x76])
+        cpu.a, cpu.i = 0x5A, 0x00
+        self.assertEqual(cpu.step(), 9)
+        self.assertEqual(cpu.i, 0x5A)
+        self.assertEqual(cpu.a, 0x5A)     # A is not modified
+
+    def test_ld_r_a(self):
+        cpu, _ = make_cpu([0xED, 0x4F, 0x76])
+        cpu.a = 0x81                      # includes the sticky bit 7
+        self.assertEqual(cpu.step(), 9)
+        self.assertEqual(cpu.r, 0x81)
+
+    def test_ld_a_i_flags(self):
+        cpu, _ = make_cpu([0xED, 0x57, 0x76])
+        cpu.i, cpu.iff2 = 0x77, True
+        cpu.f = F_C | F_H | F_N           # C preserved; H/N cleared
+        self.assertEqual(cpu.step(), 9)
+        self.assertEqual(cpu.a, 0x77)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & (F_H | F_N), 0)
+        self.assertEqual(cpu.f & F_PV, F_PV)          # PV := IFF2
+        self.assertEqual(cpu.f & (F_S | F_Z), 0)
+        self.assertEqual(cpu.f & (F3 | F5), 0x77 & (F3 | F5))
+
+    def test_ld_a_i_pv_clear_when_iff2_clear(self):
+        cpu, _ = make_cpu([0xED, 0x57, 0x76])
+        cpu.i, cpu.iff2 = 0x00, False
+        cpu.step()
+        self.assertEqual(cpu.f & F_PV, 0)
+
+    def test_ld_a_r_loads_post_fetch_r(self):
+        # ED and the sub-opcode are two M1 cycles, so R is two higher
+        # than its value before the instruction (the core's +2 model).
+        cpu, _ = make_cpu([0xED, 0x5F, 0x76])
+        cpu.r, cpu.iff2 = 0x3E, False
+        self.assertEqual(cpu.step(), 9)
+        self.assertEqual(cpu.a, 0x40)
+        self.assertEqual(cpu.f & F_PV, 0)
+
+    def test_ld_a_r_preserves_bit7(self):
+        cpu, _ = make_cpu([0xED, 0x5F, 0x76])
+        cpu.r = 0x83
+        cpu.step()
+        self.assertEqual(cpu.a, 0x85)
+
+
+class TestEdInterruptMode(unittest.TestCase):
+    """All eight IM opcode slots must land on the correct mode."""
+
+    def test_im_opcodes(self):
+        cases = {
+            0x46: 0, 0x4E: 0, 0x56: 1, 0x5E: 2,
+            0x66: 0, 0x6E: 0, 0x76: 1, 0x7E: 2,
+        }
+        for opcode, want in cases.items():
+            with self.subTest(opcode=hex(opcode)):
+                cpu, _ = make_cpu([0xED, opcode, 0x76])
+                cpu.im = 3
+                self.assertEqual(cpu.step(), 8)
+                self.assertEqual(cpu.im, want)
+
+
+class TestEdNibbleRotates(unittest.TestCase):
+    """RRD/RLD (ED 67/6F) rotate a nibble through A and (HL)."""
+
+    def _run(self, opcode, a, mem, flags=0):
+        cpu, bus = make_cpu([0xED, opcode, 0x76], {0x2000: mem})
+        cpu.a, cpu.h, cpu.l, cpu.f = a, 0x20, 0x00, flags
+        t = cpu.step()
+        return cpu, bus, t
+
+    def test_rrd(self):
+        cpu, bus, t = self._run(0x67, 0x12, 0x34, F_C | F_H | F_N)
+        self.assertEqual(cpu.a, 0x14)
+        self.assertEqual(bus.read(0x2000), 0x23)
+        self.assertEqual(t, 18)
+        self.assertEqual(cpu.f & F_C, F_C)          # C preserved
+        self.assertEqual(cpu.f & (F_H | F_N), 0)    # H/N cleared
+        self.assertEqual(cpu.f & (F_S | F_Z), 0)
+        self.assertEqual(cpu.f & F_PV, F_PV)        # parity of 0x14 is even
+
+    def test_rld(self):
+        cpu, bus, t = self._run(0x6F, 0x12, 0x34, F_C | F_H | F_N)
+        self.assertEqual(cpu.a, 0x13)
+        self.assertEqual(bus.read(0x2000), 0x42)
+        self.assertEqual(t, 18)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & (F_H | F_N), 0)
+        self.assertEqual(cpu.f & F_PV, 0)           # parity of 0x13 is odd
+
+    def test_rrd_zero_result_sets_z_and_pv(self):
+        cpu, bus, _ = self._run(0x67, 0x00, 0x80, F_C)
+        self.assertEqual(cpu.a, 0x00)
+        self.assertEqual(bus.read(0x2000), 0x08)
+        self.assertEqual(cpu.f & F_Z, F_Z)
+        self.assertEqual(cpu.f & F_PV, F_PV)        # parity of 0 is even
+        self.assertEqual(cpu.f & F_S, 0)
+
+    def test_rrd_xy_from_result(self):
+        cpu, bus, _ = self._run(0x67, 0x20, 0x0F, F_C | F_H | F_N)
+        self.assertEqual(cpu.a, 0x2F)
+        self.assertEqual(bus.read(0x2000), 0x00)
+        self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+
+
+class TestIndexedIncDec(unittest.TestCase):
+    """INC/DEC (IX+d)/(IY+d) must resolve the displacement once."""
+
+    def test_inc_ix_d(self):
+        cpu, bus = make_cpu([0xDD, 0x34, 0x10, 0x3E, 0x55])
+        cpu.ix = 0x3000
+        bus.write(0x3010, 0x41)
+        self.assertEqual(cpu.step(), 23)
+        self.assertEqual(bus.read(0x3010), 0x42)   # written at (IX+d)
+        self.assertEqual(bus.read(0x3000), 0x00)   # not at IX
+        self.assertEqual(cpu.pc, 3)                # one displacement only
+        cpu.step()                                 # the following LD A,n
+        self.assertEqual(cpu.a, 0x55)
+
+    def test_dec_iy_negative_displacement(self):
+        cpu, bus = make_cpu([0xFD, 0x35, 0xF0])
+        cpu.iy = 0x3100
+        bus.write(0x30F0, 0x01)
+        self.assertEqual(cpu.step(), 23)
+        self.assertEqual(bus.read(0x30F0), 0x00)
+        self.assertEqual(bus.read(0x3100), 0x00)
+        self.assertEqual(cpu.pc, 3)
+
+    def test_inc_dec_hl_still_work(self):
+        cpu, bus = make_cpu([0x34, 0x35, 0x76])
+        cpu.h, cpu.l = 0x30, 0x00
+        bus.write(0x3000, 0x41)
+        self.assertEqual(cpu.step(), 11)
+        self.assertEqual(bus.read(0x3000), 0x42)
+        self.assertEqual(cpu.step(), 11)
+        self.assertEqual(bus.read(0x3000), 0x41)
+
+
+class TestEdBlockIoTiming(unittest.TestCase):
+    """INI/IND/OUTI/OUTD are 16 T; the repeating forms are 21 T."""
+
+    def _cpu(self, opcode, b=2):
+        cpu, bus = make_cpu([0xED, opcode, 0x76])
+        cpu.b, cpu.c = b, 0xFC
+        cpu.h, cpu.l = 0x20, 0x00
+        bus.write(0x2000, 0x33)
+        return cpu
+
+    def test_non_repeating_forms_are_16_t(self):
+        for opcode in (0xA2, 0xAA, 0xA3, 0xAB):
+            with self.subTest(opcode=hex(opcode)):
+                self.assertEqual(self._cpu(opcode).step(), 16)
+
+    def test_repeating_forms_are_21_t(self):
+        for opcode in (0xB2, 0xB3):
+            with self.subTest(opcode=hex(opcode)):
+                cpu = self._cpu(opcode, b=2)
+                self.assertEqual(cpu.step(), 21)
+                self.assertEqual(cpu.b, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
+

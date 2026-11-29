@@ -81,9 +81,9 @@ def disasm_one(data, i, base=0):
             if sub == 0x5F: return "ld a,r", 2
             if sub == 0x67: return "rrd", 2
             if sub == 0x6F: return "rld", 2
-            if sub in (0x46, 0x4E): return "im 0", 2
-            if sub in (0x56, 0x5E): return "im 1", 2
-            if sub in (0x66, 0x6E): return "im 2", 2
+            if sub in (0x46, 0x4E, 0x66, 0x6E): return "im 0", 2
+            if sub in (0x56, 0x76): return "im 1", 2
+            if sub in (0x5E, 0x7E): return "im 2", 2
         if x == 2:
             first = ("ldi", "cpi", "ini", "outi")
             second = ("ldd", "cpd", "ind", "outd")
