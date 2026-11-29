@@ -185,17 +185,24 @@ class TestFrontendModel(unittest.TestCase):
             for row in frame_cells(app.machine.bus))
 
     def test_rom_verification(self):
-        from aquarius.frontend_model import AquariusApp, RomError
-        app = AquariusApp.from_directory(ROMS, manifest=ROOT /
-                                         "docs/aquarius/manifest.md5")
+        from aquarius.frontend_model import AquariusApp
+        # No explicit manifest: the default must resolve from the repo
+        # root, not from rom_dir.parent (the old CLI-breaking bug).
+        app = AquariusApp.from_directory(ROMS)
         self.assertEqual(len(app.rom_basic), 8192)
-        bad_dir = ROOT / "decoded" / "roms"
-        tampered = self._app()
-        tampered.rom_basic = bytes(
-            b ^ 0xFF for b in tampered.rom_basic)
-        self.assertFalse(
-            __import__("hashlib").md5(tampered.rom_basic).hexdigest() ==
-            __import__("hashlib").md5((ROMS / "aq.u2").read_bytes()).hexdigest())
+        self.assertEqual(len(app.chargen), 2048)
+
+    def test_rom_verification_rejects_tampered_rom(self):
+        import tempfile
+        from aquarius.frontend_model import AquariusApp, RomError
+        with tempfile.TemporaryDirectory() as d:
+            d = pathlib.Path(d)
+            rom = bytearray((ROMS / "aq.u2").read_bytes())
+            rom[0] ^= 0xFF
+            (d / "aq.u2").write_bytes(bytes(rom))
+            (d / "aq2.u5").write_bytes((ROMS / "aq2.u5").read_bytes())
+            with self.assertRaises(RomError):
+                AquariusApp.from_directory(d)
 
     def test_boot_and_screenshot(self):
         app = self._app()

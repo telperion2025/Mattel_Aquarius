@@ -16,7 +16,8 @@ if sys_path not in sys.path:
     sys.path.insert(0, sys_path)
 
 from aquarius.memory import (AquariusBus, CHARGEN_BASE, CHARGEN_SIZE, COLOUR_RAM,
-                             RAM_BASE, ROM_BASIC_SIZE, SCREEN_RAM, USER_RAM)
+                             CART_BASE, EXP_BASE, RAM_BASE, ROM_BASIC_SIZE,
+                             SCREEN_RAM, USER_RAM)
 from aquarius.machine import AquariusMachine, CLOCK_HZ, FRAME_HZ, T_STATES_PER_FRAME
 from aquarius.ports import (CASSETTE_OUT_PORT, KEYBOARD_PORT, MINI_EXPANDER_BASE,
                              PRINTER_PORT, VSYNC_PORT)
@@ -59,6 +60,53 @@ class TestMemoryMap(unittest.TestCase):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
         self.assertEqual(bus.read(0x7000), 0xFF)
         self.assertEqual(bus.read(0xD000), 0xFF)
+
+
+class TestExpansionRam(unittest.TestCase):
+    """Every advertised RAM-pack size must actually back its advertised
+    bytes.  Regression: _PACK_SIZE was 0x400 while only three packs were
+    allocated, so a '16 KB' pack backed just 3 KB and $4400 upward read
+    open bus."""
+
+    def _bus(self, kb, cart=None):
+        return AquariusBus(bytes(0x2000), bytes(0x800),
+                           ram_pack_kb=kb, cart=cart)
+
+    def test_stock_has_no_expansion(self):
+        bus = self._bus(0)
+        self.assertEqual(bus.read(EXP_BASE), 0xFF)
+        self.assertEqual(bus.read(CART_BASE), 0xFF)
+
+    def test_each_size_backs_every_16k_block(self):
+        for kb in (16, 32, 48):
+            with self.subTest(kb=kb):
+                bus = self._bus(kb)
+                for block in range(kb // 16):
+                    base = EXP_BASE + block * 0x4000
+                    first, last = base, base + 0x3FFF
+                    bus.write(first, 0x10 + block)
+                    bus.write(last, 0xA0 + block)
+                    self.assertEqual(bus.read(first), 0x10 + block,
+                                     f"{kb} KB: first byte of block {block}")
+                    self.assertEqual(bus.read(last), 0xA0 + block,
+                                     f"{kb} KB: last byte of block {block}")
+
+    def test_bytes_beyond_the_selected_size_are_open_bus(self):
+        # 16 KB stops at $7FFF; 32 KB stops at $BFFF.  (48 KB fills the
+        # entire $4000-$FFFF window when no cart is mounted.)
+        self.assertEqual(self._bus(16).read(0x8000), 0xFF)
+        self.assertEqual(self._bus(32).read(CART_BASE), 0xFF)
+        self.assertEqual(self._bus(16).read(0x4000 + 16 * 1024), 0xFF)
+
+    def test_cart_takes_precedence_over_third_pack(self):
+        cart = bytes([0x11]) * 0x4000
+        bus = self._bus(48, cart=cart)
+        # The 48 KB pack is still present below the cart window ...
+        bus.write(EXP_BASE, 0x5A)
+        self.assertEqual(bus.read(EXP_BASE), 0x5A)
+        # ... but $C000-$FFFF is the ROM, and writes to it are ignored.
+        bus.write(CART_BASE, 0x99)
+        self.assertEqual(bus.read(CART_BASE), 0x11)
 
 
 class TestTextLayer(unittest.TestCase):

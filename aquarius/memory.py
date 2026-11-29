@@ -9,8 +9,10 @@ docs/aquarius/handoff-flint.md Stage 1:
     $3000-$3FFF  4 KB RAM bank (screen + colour + system + user)
                  screen $3000 (40x24 char matrix), colour $3400
                  (per-cell colour byte), system $3800, user $3900+   [C]
-    $4000-$BFFF  16/32/48 KB Mini-Expander RAM packs            [C]
-    $C000-$FFFF  16 KB cartridge slot (software-locked)        [C]
+    $4000-$BFFF  16/32 KB expansion RAM (16 KB packs)           [C]
+    $C000-$FFFF  16 KB cartridge slot (software-locked); the
+                 48 KB expansion option's third pack lives here
+                 when no cart is mounted                        [C]
 
 Bus interface: the shared Z80 core drives everything through four methods,
 so no Z80 knowledge lives here.  Personality lives here and nowhere else.
@@ -38,16 +40,19 @@ TEXT_ROWS = 24
 TEXT_BYTES = TEXT_COLS * TEXT_ROWS   # 960 bytes of character matrix
 
 _OPEN_BUS = 0xFF
-_PACK_SIZE = 0x400             # one Mini-Expander RAM pack (KB)      [C]
+_PACK_SIZE = 0x4000            # one 16 KB expansion pack            [C]
 
 
 class AquariusBus:
     """Bus/memory controller for the Mattel Aquarius.
 
     `rom_basic` is the user-supplied 8 KB BASIC ROM image; `chargen` the
-    2 KB character generator ROM.  `ram_pack_kb` selects the Mini Expander
-    RAM pack (0 = stock 4 KB, 16/32/48 = packs).  The cartridge slot holds a
-    user-supplied 16 KB game ROM (`cart`), if any.
+    2 KB character generator ROM.  `ram_pack_kb` is the total expansion RAM
+    (0 = stock 4 KB only, 16/32/48 = one 16 KB pack per 16 KB, mapped at
+    $4000 upward; the 48 KB option's third pack sits in the cartridge
+    window $C000-$FFFF when no cartridge is mounted).  The cartridge slot
+    holds a user-supplied 16 KB game ROM (`cart`), if any; a mounted
+    cartridge takes precedence over that third pack.
     """
 
     def __init__(self, rom_basic: bytes = None, chargen: bytes = None,
@@ -78,8 +83,12 @@ class AquariusBus:
         self.chargen = bytes(chargen)
         self.ram_pack_kb = ram_pack_kb
         self.ram = bytearray(RAM_SIZE)          # $3000-$3FFF, 4 KB stock
-        # Mini-Expander pack storage: up to 3 packs of _PACK_SIZE bytes.
-        self._packs = [bytearray(_PACK_SIZE) for _ in range(3)]
+        # Expansion RAM is modelled as 16 KB packs, matching the real 16K
+        # and 32K RAM cartridges: pack 0 (and 1) live in the $4000-$BFFF
+        # window, and a third pack (the 48 KB option) occupies the
+        # cartridge window $C000-$FFFF when no cartridge is mounted.
+        self._packs = [bytearray(_PACK_SIZE)
+                       for _ in range(ram_pack_kb // 16)]
         self.cart = bytes(cart) if cart is not None else None
         # Mini Expander PSG: a from-scratch AY-3-8910 at $F7/$F6
         # (see aquarius/ay38910.py; grounded in the vdsteenoven PSG
@@ -169,10 +178,14 @@ class AquariusBus:
             return self.chargen[addr - CHARGEN_BASE]
         if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
             return self.ram[addr - RAM_BASE]
-        if EXP_BASE <= addr < CART_BASE:                 # Mini Expander packs
+        if EXP_BASE <= addr < CART_BASE:                 # expansion RAM
             return self._exp_read(addr)
         if CART_BASE <= addr < 0x10000:                  # cartridge slot
-            return self._cart_read(addr)
+            # A mounted cartridge takes precedence; without one, a 48 KB
+            # RAM configuration can use its third 16 KB pack here.
+            if self.cart is not None:
+                return self._cart_read(addr)
+            return self._exp_read(addr)
         return _OPEN_BUS                                      # unmapped: open bus
 
     def write(self, addr: int, value: int) -> None:
@@ -185,35 +198,29 @@ class AquariusBus:
         if RAM_BASE <= addr < RAM_BASE + RAM_SIZE:       # stock RAM
             self.ram[addr - RAM_BASE] = value
             return
-        if EXP_BASE <= addr < CART_BASE:                 # Mini Expander packs
+        if EXP_BASE <= addr < CART_BASE:                 # expansion RAM
             self._exp_write(addr, value)
             return
         if CART_BASE <= addr < 0x10000:                  # cartridge slot
-            self._cart_write(addr, value)
+            if self.cart is not None:
+                self._cart_write(addr, value)
+            else:
+                self._exp_write(addr, value)
             return
         # unmapped / open-bus gaps: writes discarded
 
-    # ---- Expansion RAM (Mini Expander packs at $4000+) -------------------
+    # ---- Expansion RAM (16 KB packs at $4000+, third pack at $C000) ------
     def _exp_read(self, addr: int) -> int:
-        if self.ram_pack_kb == 0:
-            return _OPEN_BUS
         off = addr - EXP_BASE
-        if not (0 <= off < self.ram_pack_kb * _PACK_SIZE):
-            return _OPEN_BUS
         idx = off // _PACK_SIZE
-        if idx >= len(self._packs):
+        if off < 0 or idx >= len(self._packs):
             return _OPEN_BUS
-        o = off % _PACK_SIZE
-        return self._packs[idx][o]
+        return self._packs[idx][off % _PACK_SIZE]
 
     def _exp_write(self, addr: int, value: int) -> None:
-        if self.ram_pack_kb == 0:
-            return
         off = addr - EXP_BASE
-        if not (0 <= off < self.ram_pack_kb * _PACK_SIZE):
-            return
         idx = off // _PACK_SIZE
-        if idx >= len(self._packs):
+        if off < 0 or idx >= len(self._packs):
             return
         self._packs[idx][off % _PACK_SIZE] = value
 
