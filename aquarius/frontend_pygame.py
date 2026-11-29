@@ -25,7 +25,8 @@ class PygameDisplay:
         self.w, self.h = FRAME_W * scale, FRAME_H * scale
         self.screen = pygame.display.set_mode((self.w, self.h))
         self.clock = pygame.time.Clock()
-        self.fps = 50
+        self.fps = 60                   # NTSC field rate [C, corrected
+                                 # 2026-11-29 from a 50 fps PAL leftover]
 
     def pump(self):
         """Yield ('down'|'up'|'quit', unicode) events."""

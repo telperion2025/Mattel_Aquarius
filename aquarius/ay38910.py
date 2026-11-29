@@ -4,6 +4,18 @@ Stage 3 stub (per docs/aquarius/design-spec.md §5 and hand-off Stage 3):
 a from-scratch AY-3-8910 core with 3 square voices, noise, envelope and the
 mixer control register, plus 2 joystick ports on its I/O ports $F0-$F7.
 
+WARNING (added 2026-11-29, repo review): the register map below is an
+INVENTED placeholder, not the real AY-3-8910.  The real chip has 16
+registers: 0-5 tone period fine/coarse per channel, 6-7 noise period,
+8-10 amplitude per channel (bits 0-3 level, bit 4 envelope), 11-12
+envelope period, 13 envelope shape, 14-15 I/O ports; the mixer is
+register 7 with ACTIVE-LOW enable bits.  Nothing in the repo verifies
+this stub and no acceptance test depends on it.  Before any Stage 4
+sound work, replace this map with the real one and verify against a
+reference -- do not extend the stub below.
+
+Placeholder register map (unverified, do not build on):
+
 Register map (documented subset):
 
     0-7   channel frequencies (low/high byte + phase)   [S]
