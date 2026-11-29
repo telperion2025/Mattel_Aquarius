@@ -699,9 +699,21 @@ class Z80:
                 else:
                     c.set_r8(r, c._fetch8(), c._pfx)
             def _inc_r(c, r=r):
-                c.set_r8(r, c._inc8(c.get_r8(r, c._pfx)), c._pfx)
+                if r == 6 and c._pfx:
+                    # Resolve (IX+d)/(IY+d) once.  Calling get_r8() and
+                    # set_r8() separately consumed the displacement twice,
+                    # so the write landed at a different address and the
+                    # following opcode byte was eaten as a displacement.
+                    addr = c.hl_addr(c._pfx)
+                    c.bus.write(addr, c._inc8(c.bus.read(addr)))
+                else:
+                    c.set_r8(r, c._inc8(c.get_r8(r, c._pfx)), c._pfx)
             def _dec_r(c, r=r):
-                c.set_r8(r, c._dec8(c.get_r8(r, c._pfx)), c._pfx)
+                if r == 6 and c._pfx:
+                    addr = c.hl_addr(c._pfx)
+                    c.bus.write(addr, c._dec8(c.bus.read(addr)))
+                else:
+                    c.set_r8(r, c._dec8(c.get_r8(r, c._pfx)), c._pfx)
             op(0x06 + r * 8, 10 if r == 6 else 7, _ld_rn)   # LD (HL),n = 10
             op(0x04 + r * 8, 11 if r == 6 else 4, _inc_r)   # INC (HL) = 11
             op(0x05 + r * 8, 11 if r == 6 else 4, _dec_r)   # DEC (HL) = 11
@@ -915,8 +927,9 @@ class Z80:
 
         # ---------------- ED block -----------------------------------------
         # Documented: ADC/SBC HL,rr; LD rr,(nn); LD (nn),rr; NEG; RETN/RETI;
-        # IM 0/1/2; LD I,A / LD R,A / LD A,I / LD A,R; IN r,(C); OUT (C),r;
-        # the block LDI/CPI/INI/OUTI families (+R); plain nothing for rest.
+        # IM 0/1/2; LD I,A / LD R,A / LD A,I / LD A,R; RRD/RLD; IN r,(C);
+        # OUT (C),r; the block LDI/CPI/INI/OUTI families (+R); plain
+        # nothing for the rest.
         for rr in range(4):
             def _adc_hl(c, rr=rr):
                 c._set_rr(2, c._add16(c._get_rr(2, c._pfx), c._get_rr(rr, 0),
@@ -948,15 +961,41 @@ class Z80:
             c.pc = c._pop()
         ed[0x45] = (_retn, 14)   # RETN
         ed[0x4D] = (_retn, 14)   # RETI (same core behaviour)
-        # IM 0/1/2 (via table 46/56/66/76 = IM0, 4E/5E/6E/7E = IM1 etc.)
-        ed[0x46] = ed[0x56] = ed[0x66] = ed[0x76] = (lambda c: setattr(c, "im", 0), 8)
-        ed[0x4E] = ed[0x5E] = ed[0x6E] = ed[0x7E] = (lambda c: setattr(c, "im", 1), 8)
-        ed[0x47] = ed[0x57] = ed[0x67] = ed[0x77] = (lambda c: setattr(c, "im", 2), 8)
-        # LD A,I / LD A,R / LD R,A / LD I,A
-        ed[0x47] = (lambda c: c._ld_a_ir(c.i), 9)
-        ed[0x4F] = (lambda c: setattr(c, "r", c.a), 9)
-        ed[0x57] = (lambda c: c._ld_a_ir(c.r), 9)   # LD A,R
-        ed[0x5F] = (lambda c: setattr(c, "i", c.a), 9)  # LD I,A
+        # IM 0/1/2.  Real opcode placement:
+        #   46/4E/66/6E IM 0 (the 4E/6E slots are "IM 0/1" on paper but
+        #              behave as IM 0 on NMOS silicon)
+        #   56/76       IM 1
+        #   5E/7E       IM 2
+        im0 = (lambda c: setattr(c, "im", 0), 8)
+        im1 = (lambda c: setattr(c, "im", 1), 8)
+        im2 = (lambda c: setattr(c, "im", 2), 8)
+        ed[0x46] = ed[0x4E] = ed[0x66] = ed[0x6E] = im0
+        ed[0x56] = ed[0x76] = im1
+        ed[0x5E] = ed[0x7E] = im2
+        # LD I,A / LD R,A / LD A,I / LD A,R.  (The old table had the
+        # 47/57/5F trio permuted and left 0x67/0x6F as IM 2.)
+        ed[0x47] = (lambda c: setattr(c, "i", c.a), 9)   # LD I,A
+        ed[0x4F] = (lambda c: setattr(c, "r", c.a), 9)   # LD R,A
+        ed[0x57] = (lambda c: c._ld_a_ir(c.i), 9)        # LD A,I
+        ed[0x5F] = (lambda c: c._ld_a_ir(c.r), 9)        # LD A,R
+        # RRD / RLD: nibble rotate through (HL); 18 T, S/Z/P from A,
+        # H = N = 0, C preserved, Y/X from A.
+        def _rrd(c):
+            addr = c.get_hl()
+            v = c.bus.read(addr)
+            c.bus.write(addr, ((v >> 4) | (c.a << 4)) & 0xFF)
+            c.a = (c.a & 0xF0) | (v & 0x0F)
+            c.f = (c.f & F_C) | c._szxy(c.a) | \
+                (F_PV if c._parity8[c.a] else 0)
+        def _rld(c):
+            addr = c.get_hl()
+            v = c.bus.read(addr)
+            c.bus.write(addr, ((v << 4) | (c.a & 0x0F)) & 0xFF)
+            c.a = (c.a & 0xF0) | (v >> 4)
+            c.f = (c.f & F_C) | c._szxy(c.a) | \
+                (F_PV if c._parity8[c.a] else 0)
+        ed[0x67] = (_rrd, 18)
+        ed[0x6F] = (_rld, 18)
         # IN r,(C) / OUT (C),r / OUT (C),0
         for r in range(8):
             def _inr(c, r=r):
@@ -1016,7 +1055,7 @@ class Z80:
             # Undocumented flags of INI: N := bit 7 of input; S/Z/PV reflect
             # the decremented B in a peculiar (K-style) way. Docs only
             # promise N=1, C preserved. We set N and leave it.
-            v2 = (v + ((c.get_c() + (1 if inc else -1)) & 0xFF)) & 0xFF
+            v2 = (v + ((c.c + (1 if inc else -1)) & 0xFF)) & 0xFF
             f = c.f & F_C
             f |= F_N
             if v2 < v:
@@ -1052,14 +1091,14 @@ class Z80:
         ed[0xA9] = (lambda c: _cpi_like(c, False, False), 16)
         ed[0xB1] = (lambda c: _cpi_like(c, True, True), 16)
         ed[0xB9] = (lambda c: _cpi_like(c, False, True), 16)
-        ed[0xA2] = (lambda c: _ini_like(c, True, False), 12)
-        ed[0xAA] = (lambda c: _ini_like(c, False, False), 12)
-        ed[0xB2] = (lambda c: _ini_like(c, True, True), 12)
-        ed[0xBA] = (lambda c: _ini_like(c, False, True), 12)
-        ed[0xA3] = (lambda c: _outi_like(c, True, False), 12)
-        ed[0xAB] = (lambda c: _outi_like(c, False, False), 12)
-        ed[0xB3] = (lambda c: _outi_like(c, True, True), 12)
-        ed[0xBB] = (lambda c: _outi_like(c, False, True), 12)
+        ed[0xA2] = (lambda c: _ini_like(c, True, False), 16)
+        ed[0xAA] = (lambda c: _ini_like(c, False, False), 16)
+        ed[0xB2] = (lambda c: _ini_like(c, True, True), 16)
+        ed[0xBA] = (lambda c: _ini_like(c, False, True), 16)
+        ed[0xA3] = (lambda c: _outi_like(c, True, False), 16)
+        ed[0xAB] = (lambda c: _outi_like(c, False, False), 16)
+        ed[0xB3] = (lambda c: _outi_like(c, True, True), 16)
+        ed[0xBB] = (lambda c: _outi_like(c, False, True), 16)
         # All other ED xx opcodes: behave like two NOPs, burn 8 T.
         for code in range(0x100):
             ed.setdefault(code, (lambda c: None, 8))

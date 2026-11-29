@@ -107,7 +107,12 @@ class TestDisasm(unittest.TestCase):
             b"\xeb": "ex de,hl", b"\xf9": "ld sp,hl",
             b"\xcb\x00": "rlc b", b"\xcb\xfe": "set 7,(hl)",
             b"\xed\xb0": "ldir", b"\xed\xa0": "ldi",
-            b"\xed\x56": "im 1", b"\xed\x5f": "ld a,r",
+            b"\xed\x47": "ld i,a", b"\xed\x57": "ld a,i",
+            b"\xed\x5f": "ld a,r", b"\xed\x67": "rrd", b"\xed\x6f": "rld",
+            b"\xed\x46": "im 0", b"\xed\x4e": "im 0",
+            b"\xed\x56": "im 1", b"\xed\x76": "im 1",
+            b"\xed\x5e": "im 2", b"\xed\x7e": "im 2",
+            b"\xed\x6e": "im 0",
             b"\xdd\x21\x00\x30": "ld ix,$3000",
             b"\xdd\x34\x05": "inc (ix+5)",
         }
