@@ -242,3 +242,47 @@ class TestIndexedImmediateStore(unittest.TestCase):
         bus = self._run(0xFD, "iy")
         self.assertEqual(bus.ram[0x8002], 0x55)
         self.assertEqual(bus.ram[0x8055], 0x00)
+
+
+class TestRetConditions(unittest.TestCase):
+    """RET PO/PE/P/M (0xE0/0xE8/0xF0/0xF8) were missing from the opcode table
+    (found 2026-11-29: the Aquarius S1 BASIC ROM raised KeyError on 0xE8)."""
+
+    def _ret_case(self, opcode, f, expect_taken):
+        prog = [0x3E, f,        # LD A,f  (sets F via LD? no -- use explicit)
+                0x76]
+        # Set flags directly: LD A,n then OR/AND to establish flags is messy;
+        # simplest: SCF/CCF combos won't cover PV/S.  Use LD A,n + CP n-style.
+        # Direct approach: LD HL,nn (no flag effect) then poke F via a
+        # known flag-setting op is overkill; instead set f on the CPU directly.
+        cpu = Z80()
+        cpu.bus = FlatBus(b"")  # empty "ROM": all RAM, so writes stick
+        cpu.f = f
+        # Stack: push a return address, then RET cc; if taken, pc = retaddr.
+        cpu.sp = 0x100
+        cpu.bus.write(0x100, 0x34)
+        cpu.bus.write(0x101, 0x12)
+        cpu.pc = 0x0000
+        cpu.bus.write(0x0000, opcode)
+        cpu.bus.write(0x0001, 0x76)  # HALT after a not-taken RET
+        cpu.step()                   # executes RET cc from address 0
+        if expect_taken:
+            self.assertEqual(cpu.pc, 0x1234)
+        else:
+            self.assertEqual(cpu.pc, 0x0001)
+
+    def test_ret_po_pe_p_m(self):
+        F_PV, F_S = 0x04, 0x80
+        cases = [
+            (0xE0, 0x00, True),    # RET PO, parity even? PO = parity odd/no overflow
+            (0xE0, F_PV, False),
+            (0xE8, F_PV, True),    # RET PE
+            (0xE8, 0x00, False),
+            (0xF0, 0x00, True),    # RET P (positive)
+            (0xF0, F_S, False),
+            (0xF8, F_S, True),    # RET M
+            (0xF8, 0x00, False),
+        ]
+        for opcode, f, taken in cases:
+            with self.subTest(opcode=hex(opcode), f=hex(f)):
+                self._ret_case(opcode, f, taken)
