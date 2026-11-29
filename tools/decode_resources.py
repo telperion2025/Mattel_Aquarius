@@ -28,7 +28,7 @@ def main() -> int:
     expected = {}
     for line in MANIFEST.read_text().splitlines():
         line = line.strip()
-        if line:
+        if line and not line.startswith("#"):
             digest, path = line.split(None, 1)
             expected[path.strip()] = digest
 

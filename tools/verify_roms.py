@@ -24,6 +24,9 @@ def load_expected() -> dict:
     """basename -> md5, from the repo manifest."""
     expected = {}
     for line in MANIFEST.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
         parts = line.split()
         if len(parts) == 2:
             expected[pathlib.Path(parts[1]).name] = parts[0].lower()
