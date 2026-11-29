@@ -5,6 +5,13 @@ From-scratch emulator project for the **Mattel Aquarius** home computer
 Pre-1990 Emulation Campaign; also the demo engine for Dead Silicon Season 1,
 episode 2, and a candidate Rogue port platform.
 
+**Status: 0.99 (pre-release).** The emulator itself is feature-complete
+(stages 0-8, 177 tests), but 1.0 is held back until: (1) the Git-history
+media purge documented in `docs/aquarius/legal-cleanup.md` has been run
+(`tools/purge_media_history.sh`), and (2) a synthetic, freely licensable
+ROM exists so the project ships its own bootable system image
+(see `docs/aquarius/design-spec.md` for the campaign context).
+
 - Design specification: `docs/aquarius/design-spec.md`
 - Reference resource collection: `docs/aquarius/resources.md`
 - Media setup (user-supplied ROMs, cartridges, tapes):
