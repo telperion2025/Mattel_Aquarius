@@ -18,9 +18,10 @@ the real Microsoft BASIC (subset) ROM and reach the boot splash:
   - `$2000-$27FF` character generator ROM, bus-visible (read-only, 2 KB) [C]
   - `$3000-$3FFF` 4 KB stock RAM (screen $3000 40x24 char matrix,
     colour $3400 per-cell, system $3800, user $3900+) [C]
-  - `$4000-$BFFF` Mini-Expander RAM packs (16/32/48 KB selectable) [C]
+  - `$4000-$BFFF` expansion RAM as 16 KB packs (16 or 32 KB) [C]
   - `$C000-$FFFF` 16 KB cartridge slot, software-locked via $FF XOR
-    pattern on reads; cart writes are ignored (ROM) [C/S]
+    pattern on reads; cart writes are ignored (ROM).  With no cartridge
+    mounted, the 48 KB expansion option's third 16 KB pack maps here [C/S]
   - unmapped gaps read open bus ($FF); writes discarded
 - `aquarius/ports.py` — I/O port decode, **low address byte only** [C,
   fixed 2026-11-29: the ROM's `OUT/IN (C)` uses C=$FC with working data in

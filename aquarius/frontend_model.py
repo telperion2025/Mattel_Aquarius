@@ -28,10 +28,11 @@ from .video import TEXT_COLS, TEXT_ROWS, frame_buffer, frame_buffer_colour
 
 RAM_PACK_CHOICES = (0, 16, 32, 48)
 
-# Default md5 manifest lives with the repo's docs (module-relative, so
-# it resolves regardless of where the ROM directory is).
-_DEFAULT_MANIFEST = pathlib.Path(__file__).resolve().parent.parent / \
-    "docs" / "aquarius" / "manifest.md5"
+# Repository root; the default manifest lives with the repo's docs
+# (module-relative, so it resolves regardless of the ROM directory or the
+# caller's working directory).
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+_DEFAULT_MANIFEST = ROOT / "docs" / "aquarius" / "manifest.md5"
 
 
 def verify_md5(data: bytes, expected: str) -> bool:
@@ -79,8 +80,13 @@ class AquariusApp:
         rom_dir = pathlib.Path(rom_dir)
         if manifest is None:
             manifest = _DEFAULT_MANIFEST
+        manifest = pathlib.Path(manifest)
+        try:
+            manifest_text = manifest.read_text()
+        except OSError as e:
+            raise RomError(f"cannot read manifest {manifest}: {e}") from e
         expected = {}
-        for line in pathlib.Path(manifest).read_text().splitlines():
+        for line in manifest_text.splitlines():
             parts = line.split()
             if len(parts) == 2:
                 expected[pathlib.Path(parts[1]).name] = parts[0]
