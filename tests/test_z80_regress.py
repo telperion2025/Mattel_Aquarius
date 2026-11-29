@@ -16,6 +16,8 @@ diffing and ROM tracing; see docs/jupiter-ace/design-spec.md):
     are RRD/RLD.
  7. INC/DEC (IX/IY+d) resolve the displacement once.
  8. INI/IND/OUTI/OUTD are 16 T (21 T repeating), not 12 T.
+ 9. Exhaustive CP/BIT/DAA flag conformance across all operands, values
+    and input-flag combinations.
 """
 
 import pathlib
@@ -67,27 +69,34 @@ def make_cpu(prog, ram=None):
 
 
 class TestCPFlagsXY(unittest.TestCase):
-    def test_cp_xy_from_result(self):
-        # CP A,r: X/Y from bits 3/5 of the result (A - r), not of r.
-        # A=0x00, B=0x08: result 0xF8 -> F5=1, F3=1; the operand 0x08
-        # alone would give F5=0.  The old bug copied X/Y from B.
+    """CP takes the undocumented Y/X bits from the operand, not the result."""
+
+    def test_cp_xy_from_operand(self):
+        # A=0x00, B=0x08: the result 0xF8 has Y and X set, but the
+        # operand has only X (bit 3).  Real silicon follows the operand.
         cpu, _ = make_cpu([0x3E, 0x00,      # LD A,0
                            0x06, 0x08,      # LD B,0x08
                            0xB8,            # CP B
                            0x76])
         for _ in range(10):
             cpu.step()
-        f = cpu.f
-        self.assertEqual(f & F5, F5, "F5 must come from result 0xF8, not B")
-        self.assertEqual(f & F3, F3)
-        self.assertEqual(f & F_C, 1)     # borrow
+        self.assertEqual(cpu.f & F5, 0, "F5 must come from operand 0x08")
+        self.assertEqual(cpu.f & F3, F3)
+        self.assertEqual(cpu.f & F_C, F_C)     # borrow
 
-    def test_cp_xy_set_from_result(self):
-        # A=0xFF, val=0x00: result 0xFF -> X/Y both set.
-        cpu, _ = make_cpu([0x3E, 0xFF, 0x06, 0x00, 0xB8, 0x76])
+    def test_cp_xy_set_from_operand_despite_zero_result(self):
+        # A=0x28, B=0x28: result 0, operand has both Y and X.
+        cpu, _ = make_cpu([0x3E, 0x28, 0x06, 0x28, 0xB8, 0x76])
         for _ in range(10):
             cpu.step()
         self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+
+    def test_cp_xy_clear_with_zero_operand(self):
+        # A=0x28, B=0x00: result has both bits, operand has none.
+        cpu, _ = make_cpu([0x3E, 0x28, 0x06, 0x00, 0xB8, 0x76])
+        for _ in range(10):
+            cpu.step()
+        self.assertEqual(cpu.f & (F3 | F5), 0)
 
 
 class TestAddHlRpN(unittest.TestCase):
@@ -458,6 +467,172 @@ class TestEdBlockIoTiming(unittest.TestCase):
                 cpu = self._cpu(opcode, b=2)
                 self.assertEqual(cpu.step(), 21)
                 self.assertEqual(cpu.b, 1)
+
+
+class TestBitFlags(unittest.TestCase):
+    """BIT takes Y/X from the operand (or WZ high byte for memory forms)."""
+
+    def test_bit_xy_from_operand_when_bit_clear(self):
+        # BIT 0,B with B=0x28: the tested bit is clear, but Y/X still
+        # mirror the operand's bits 5/3.
+        cpu, _ = make_cpu([0xCB, 0x40, 0x76])
+        cpu.b, cpu.f = 0x28, F_C
+        cpu.step()
+        self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+        self.assertEqual(cpu.f & F_Z, F_Z)
+        self.assertEqual(cpu.f & F_PV, F_PV)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & F_H, F_H)
+
+    def test_bit_zero_operand_clears_xy(self):
+        cpu, _ = make_cpu([0xCB, 0x40, 0x76])
+        cpu.b, cpu.f = 0x00, F_C
+        cpu.step()
+        self.assertEqual(cpu.f & (F3 | F5), 0)
+
+    def test_bit7_sign_only_when_set(self):
+        cpu, _ = make_cpu([0xCB, 0x78, 0x76])       # BIT 7,B
+        cpu.b = 0x80
+        cpu.step()
+        self.assertEqual(cpu.f & F_S, F_S)
+        self.assertEqual(cpu.f & F_Z, 0)
+        cpu2, _ = make_cpu([0xCB, 0x78, 0x76])
+        cpu2.b = 0x00
+        cpu2.step()
+        self.assertEqual(cpu2.f & F_S, 0)
+        self.assertEqual(cpu2.f & F_Z, F_Z)
+
+    def test_bit_hl_uses_address_high_byte(self):
+        # BIT 0,(HL) at HL=0x2800: Y/X come from the address high byte
+        # (the core's WZ approximation), not the memory byte (0x00).
+        cpu, bus = make_cpu([0xCB, 0x46, 0x76])
+        cpu.h, cpu.l = 0x28, 0x00
+        bus.write(0x2800, 0x00)
+        cpu.step()
+        self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+
+    def test_ddcb_bit_uses_address_high_byte(self):
+        # DD CB 05 46: BIT 0,(IX+5); IX=0x2800 -> address 0x2805.
+        cpu, bus = make_cpu([0xDD, 0xCB, 0x05, 0x46, 0x76])
+        cpu.ix = 0x2800
+        bus.write(0x2805, 0x00)
+        self.assertEqual(cpu.step(), 23)
+        self.assertEqual(cpu.f & (F3 | F5), F3 | F5)
+
+
+class TestDaa(unittest.TestCase):
+    """DAA H/C on the subtract path follows MAME's daa()."""
+
+    def _daa(self, a, f):
+        cpu, _ = make_cpu([0x27, 0x76])
+        cpu.a, cpu.f = a, f
+        cpu.step()
+        return cpu
+
+    def test_daa_add_carry_and_half(self):
+        # 0x9A + 0x66 -> 0x00 with C=1 and H=1, Z=1, even parity.
+        cpu = self._daa(0x9A, 0)
+        self.assertEqual(cpu.a, 0x00)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & F_H, F_H)
+        self.assertEqual(cpu.f & F_Z, F_Z)
+        self.assertEqual(cpu.f & F_PV, F_PV)
+        self.assertEqual(cpu.f & F_N, 0)
+
+    def test_daa_sub_recomputes_carry_from_old_a(self):
+        # A=0xA0 after a subtraction: old C=0, but A > 0x99 must set C.
+        # The old code kept C=0 on the subtract path.
+        cpu = self._daa(0xA0, F_N)
+        self.assertEqual(cpu.a, 0x40)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & F_N, F_N)
+        self.assertEqual(cpu.f & F_H, 0)
+
+    def test_daa_sub_half_borrow(self):
+        # A=0xF1, N/H/C set -> subtract 0x66 -> 0x8B; H is the borrow
+        # out of bit 3 (bit 4 of 0xF1 ^ 0x8B).  Old code cleared H here.
+        cpu = self._daa(0xF1, F_N | F_H | F_C)
+        self.assertEqual(cpu.a, 0x8B)
+        self.assertEqual(cpu.f & F_C, F_C)
+        self.assertEqual(cpu.f & F_H, F_H)
+        self.assertEqual(cpu.f & F_N, F_N)
+
+
+class TestFlagConformance(unittest.TestCase):
+    """Exhaustive differential checks for the flag rules fixed in this pass.
+
+    The reference formulas are transcribed independently of the core so a
+    regression in _alu/_bit/_daa cannot silently agree with itself.
+    """
+
+    def test_cp_flags_all_operands(self):
+        cpu, _ = make_cpu([0x76])
+        for a in range(256):
+            for v in range(256):
+                cpu.a, cpu.f = a, 0
+                cpu._alu(7, v)                  # CP
+                r = (a - v) & 0xFF
+                want = F_N
+                if a < v:
+                    want |= F_C
+                if (a & 0x0F) < (v & 0x0F):
+                    want |= F_H
+                if ((a ^ v) & (a ^ r)) & 0x80:
+                    want |= F_PV
+                if r & 0x80:
+                    want |= F_S
+                if r == 0:
+                    want |= F_Z
+                want |= v & 0x28                # Y/X from the operand
+                self.assertEqual(cpu.f, want, f"A={a:02X} v={v:02X}")
+
+    def test_bit_flags_all_values(self):
+        cpu, _ = make_cpu([0x76])
+        for bit in range(8):
+            for v in range(256):
+                cpu.f = F_C
+                cpu._bit(v, bit)
+                want = F_C | F_H
+                if not ((v >> bit) & 1):
+                    want |= F_Z | F_PV
+                want |= v & 0x28                # Y/X always from operand
+                if bit == 7 and (v & 0x80):
+                    want |= F_S
+                self.assertEqual(cpu.f, want, f"bit={bit} v={v:02X}")
+
+    def test_daa_flags_all_values_and_input_flags(self):
+        for n in (0, 1):
+            for h in (0, 1):
+                for c in (0, 1):
+                    for a in range(256):
+                        cpu, _ = make_cpu([0x27, 0x76])
+                        cpu.a = a
+                        cpu.f = ((F_N if n else 0) | (F_H if h else 0) |
+                                 (F_C if c else 0))
+                        cpu._daa()
+
+                        r = a
+                        if h or (a & 0x0F) > 9:
+                            r = (r - 6 if n else r + 6) & 0xFF
+                        if c or a > 0x99:
+                            r = (r - 0x60 if n else r + 0x60) & 0xFF
+
+                        want = r & 0x28            # Y/X from result
+                        if r & 0x80:
+                            want |= F_S
+                        if r == 0:
+                            want |= F_Z
+                        if bin(r).count("1") % 2 == 0:
+                            want |= F_PV
+                        if c or a > 0x99:
+                            want |= F_C
+                        if (a ^ r) & 0x10:
+                            want |= F_H
+                        if n:
+                            want |= F_N
+                        self.assertEqual(
+                            cpu.f, want,
+                            f"A={a:02X} N={n} H={h} C={c}")
 
 
 if __name__ == "__main__":

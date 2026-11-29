@@ -9,11 +9,11 @@ Everything the real 4 MHz-class Z80 presents to the bus is here:
         - X/Y flag bits (F bits 3 and 5) tracked by every flag-writing op;
         - SLL (the "missing" shift), usable in all CB slots;
         - IXH/IXL/IYH/IYL accessed directly (opcodes 0xDD/0xFD + H/L forms);
-        - LD A,I and LD A,R flag rules (S, Z, Y from I/R value, X from the
-          *pending interrupt state*, PV = iff2, N cleared); same for ADC?
-          - no: that rule is unique to those two instructions;
-        - BIT n,(HL): X/Y flags come from the byte *before* increment for
-          BIT 6/BIT 7, from the internal result register otherwise;
+        - LD A,I and LD A,R flag rules (S, Z, Y/X from the loaded I/R
+          value, PV = iff2, H/N cleared, C preserved);
+        - BIT n,(HL): X/Y flags use the high byte of the memory address as
+          a WZ approximation (WZ itself is not modelled); register forms
+          use the operand's bits 5/3 regardless of the tested bit;
         - OUT (C),0 emits 0x00 to the port, not 0xFF (NMOS Z80 artefact that
           several protection schemes probe);
         - DDCB/FDCB: the (IX+d) result is also written into the "destination
@@ -300,27 +300,25 @@ class Z80:
         h = F_H if self._and_h else 0
         self.f = self._szxy(v) | (F_PV if self._parity8[v] else 0) | h
 
-    def _bit(self, v: int, bit: int, mem: bool) -> None:
-        """BIT b,r / BIT b,(HL) flags.
+    def _bit(self, v: int, bit: int, yx: Optional[int] = None) -> None:
+        """BIT b,r / BIT b,(HL) / DDCB BIT flags.
 
         Documented bits: H := 1, N := 0, C preserved, Z/PV := complement of
         the tested bit, S := 0 except BIT 7 where S := the tested bit.
 
-        Undocumented Y/X: for register operands they mirror the tested
-        byte's bits 5/3; for (HL)/(IX+d) operands bits 0-5 come from the
-        internal "result" register.  We use the tested byte for all cases;
-        the deviation only shows in adversarial code and is a target for
-        golden-log runs.  TBD ledger item #2.
+        Undocumented Y/X always come from the operand's bits 5/3, even when
+        the tested bit is clear.  For register forms `yx` is the operand; for
+        (HL)/(IX+d) the real chip takes them from the WZ high byte, which we
+        approximate with the address high byte (we do not model WZ).
         """
         bitval = (v >> bit) & 1
         f = self.f & F_C          # C preserved
         f |= F_H                  # H always set for BIT
         if not bitval:
             f |= F_Z | F_PV       # Z and PV both report "bit is zero"
-        else:
-            f |= v & 0x28         # Y/X from the tested byte when bit is 1
-        if bit == 7:
-            f |= (v & 0x80) if bitval else 0   # S only for BIT 7
+        f |= (v if yx is None else yx) & 0x28
+        if bit == 7 and bitval:
+            f |= v & 0x80         # S only for BIT 7, and only if it is set
         self.f = f
 
     # ---- parity table (for PV in logic ops) --------------------------------
@@ -340,12 +338,13 @@ class Z80:
             diff-for-low-nibble  = 6 if (H or lo > 9)
             diff-for-high-nibble = 0x60 if (C or A > 0x99)
 
-        After ADD (N=0): A = A + diff, and C is *recomputed*
-        (set iff it was set or A > 0x99).  After SUB (N=1): A = A - diff
-        and C keeps its input value.  H is set iff the low adjustment
-        carried/borrowed.  PV is the parity of the corrected value -- NOT
-        overflow: ZEXALL's DAA test checks this way round.  S/Z/Y/X are
-        the usual ones from the result byte; N survives."""
+        After ADD (N=0): A = A + diff.  After SUB (N=1): A = A - diff.
+        In both cases C is recomputed as (old C or A > 0x99), and H is
+        the carry/borrow out of bit 3, i.e. bit 4 of (old A XOR result).
+        PV is the parity of the corrected value -- NOT overflow.  S/Z/Y/X
+        are the usual ones from the result byte; N survives.  This matches
+        MAME's daa() for both the add and subtract paths.
+        """
         a = self.a
         h_in = bool(self.f & F_H)
         c_in = bool(self.f & F_C)
@@ -359,12 +358,10 @@ class Z80:
             diff |= 0x60
         if n_in:
             r = (a - diff) & 0xFF
-            c_out = c_in                      # C unchanged after subtract
-            h_out = lo > 9                    # borrow out of the low nibble
         else:
             r = (a + diff) & 0xFF
-            c_out = c_in or a > 0x99
-            h_out = adjust_lo and (lo + 0x06) > 0x0F
+        c_out = c_in or a > 0x99
+        h_out = (a ^ r) & 0x10
         f = self._szxy(r)
         f |= (F_PV if self._parity8[r] else 0)   # parity of corrected A
         if c_out:
@@ -531,11 +528,12 @@ class Z80:
             self._logic_xor(val)
         elif op == 6:  # OR
             self._logic_or(val)
-        else:  # CP: flags only.  X/Y bits come from the *result* (a - val),
-            # as on real NMOS silicon (diffed against the py_z80 golden core).
-            res, f = self._flags_sub(self.a, val, 0)
+        else:  # CP: flags only.  On real silicon the undocumented Y/X bits
+            # come from the *operand*, not from the discarded result
+            # (MAME z80: m_f.yx_val = value).
+            _, f = self._flags_sub(self.a, val, 0)
             f &= ~(F_X | F_Y)
-            f |= res & 0x28
+            f |= val & 0x28
             self.f = f
 
     def _logic_and(self, v: int) -> None:
@@ -911,7 +909,7 @@ class Z80:
                     c.f = f
                     out = r
                 elif grp == 1:
-                    c._bit(v, y, mem=(z == 6))
+                    c._bit(v, y, yx=((addr >> 8) & 0xFF) if z == 6 else None)
                     out = None          # BIT never writes
                 elif grp == 2:
                     out = v & ~(1 << y)
@@ -1265,7 +1263,7 @@ class Z80:
             self.f = (cy and F_C or 0) | self._szxy(r) | \
                 (F_PV if self._parity8[r] else 0)
         elif grp == 1:
-            self._bit(v, y, mem=True)
+            self._bit(v, y, yx=(addr >> 8) & 0xFF)
             r = None
         elif grp == 2:
             r = v & ~(1 << y)
