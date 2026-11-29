@@ -126,6 +126,24 @@ class AquariusMachine:
             "total_tstates": self.total_tstates, "frames": self.frames,
         }
 
+    def restore(self, state: dict) -> None:
+        """Restore a state() snapshot (registers + machine counters).
+
+        RAM/pack contents are NOT part of state(); the frontend model
+        snapshot layers them on top (see aquarius/frontend_model.py).
+        """
+        c = self.cpu
+        c.a = state["a"]; c.f = state["f"]
+        c.b = state["b"]; c.c = state["c"]
+        c.d = state["d"]; c.e = state["e"]
+        c.h = state["h"]; c.l = state["l"]
+        c.ix = state["ix"]; c.iy = state["iy"]
+        c.sp = state["sp"]; c.pc = state["pc"]
+        c.i = state["i"]; c.r = state["r"]; c.im = state["im"]
+        c.halted = state["halted"]
+        self.total_tstates = state["total_tstates"]
+        self.frames = state["frames"]
+
 
 __all__ = [
     "AquariusMachine", "CLOCK_HZ", "FRAME_HZ", "T_STATES_PER_FRAME",
