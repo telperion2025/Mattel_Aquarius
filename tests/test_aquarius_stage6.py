@@ -9,6 +9,7 @@ counterparts are all here.
 """
 
 import base64
+import hashlib
 import json
 import pathlib
 import re
@@ -28,6 +29,23 @@ from aquarius.png import grey_png, palette_png, rgb_png
 ROMS = ROOT / "decoded" / "roms"
 HAVE_ROMS = ((ROMS / "aq.u2").exists() and
              (ROMS / "aq2.u5").exists())
+
+
+def _manifest_md5():
+    for ln in (ROOT / "docs" / "aquarius" / "manifest.md5").read_text().splitlines():
+        if ln.endswith("resources/roms/aq.u2"):
+            return ln.split()[0]
+    return None
+
+
+# [C 2026-11-29] The frontend verifies aq.u2 against the manifest; a
+# workspace holding only the MAME BIOS set (aq.u2 = 2ba1b5a5..., a
+# documented variant, see docs/aquarius/test-media-inventory.md
+# "hash discrepancy") cannot run the S1-default frontend tests, so
+# skip rather than error when the dump does not match.
+HAVE_MANIFEST_S1 = (HAVE_ROMS and
+                    hashlib.md5((ROMS / "aq.u2").read_bytes()).hexdigest()
+                    == _manifest_md5())
 
 
 class TestCaq(unittest.TestCase):
@@ -202,8 +220,16 @@ class TestFrontendModel(unittest.TestCase):
             "".join(chr(c) if 32 <= c < 127 else "." for c, _ in row)
             for row in frame_cells(app.machine.bus))
 
+    def _require_manifest_s1(self):
+        # [C 2026-11-29] from_directory verifies aq.u2 against the
+        # manifest; skip when only the MAME-variant dump (2ba1b5a5...,
+        # see docs/aquarius/test-media-inventory.md) is present.
+        if not HAVE_MANIFEST_S1:
+            self.skipTest("aq.u2 does not match manifest (MAME variant?)")
+
     def test_rom_verification(self):
         from aquarius.frontend_model import AquariusApp
+        self._require_manifest_s1()
         # No explicit manifest: the default must resolve from the repo
         # root, not from rom_dir.parent (the old CLI-breaking bug).
         app = AquariusApp.from_directory(ROMS)
@@ -224,6 +250,7 @@ class TestFrontendModel(unittest.TestCase):
 
     def test_from_directory_s2_variant(self):
         from aquarius.frontend_model import AquariusApp
+        self._require_manifest_s1()
         if not (ROMS / "aq_s2.u2").exists():
             self.skipTest("S2 ROM not supplied")
         app = AquariusApp.from_directory(ROMS, rom_variant="s2")
@@ -236,6 +263,7 @@ class TestFrontendModel(unittest.TestCase):
             AquariusApp.from_directory(ROMS, rom_variant="bogus")
 
     def test_reconfigure_roms_s2_variant(self):
+        self._require_manifest_s1()
         if not (ROMS / "aq_s2.u2").exists():
             self.skipTest("S2 ROM not supplied")
         app = self._app()
