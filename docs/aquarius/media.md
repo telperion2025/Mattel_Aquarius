@@ -87,3 +87,21 @@ Git history on the remote. **This is a pressing release blocker.** See
 force-push steps, and collaborator instructions. Do not re-add media to the
 repository.
 
+
+## Development-mode media use (2026-11-29 [C])
+
+While the project is in development (0.99, pre-release), obtaining and
+using the original ROMs, cartridge dumps, and tapes **locally** is
+expected and required, for two purposes:
+
+1. **Final acceptance testing** of the emulator itself (the
+   ROM-as-ground-truth test suite; media-dependent tests are written to
+   run with user-supplied media and skip on a bare checkout).
+2. **Fidelity testing of the synthetic ROM** (design goal, see the
+   design spec): the original ROMs serve as the oracle the synthetic
+   replacement is compared against for hardware-interface behaviour
+   (keyboard scan, cassette codec, boot flow, cartridge latch/XROMCHK).
+
+This doctrine changes nothing about distribution: media is never
+committed or distributed, only supplied locally by whoever runs the
+tests. The synthetic ROM is the freely distributable outcome.
