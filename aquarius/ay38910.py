@@ -212,6 +212,45 @@ class AY38910:
                     (((self._rng & 1) ^ ((self._rng >> 3) & 1)) << 16)
             self._clock_envelope()
 
+    # ---- Snapshot state ----------------------------------------------------
+    def state(self) -> dict:
+        return {
+            "regs": list(self.regs),
+            "latch": self._latch,
+            "tone_count": list(self._tone_count),
+            "tone_out": list(self._tone_out),
+            "rng": self._rng,
+            "noise_count": self._noise_count,
+            "env_count": self._env_count,
+            "env_step": self._env_step,
+            "env_attack": self._env_attack,
+            "env_hold": self._env_hold,
+            "env_alternate": self._env_alternate,
+            "env_holding": self._env_holding,
+            "env_volume": self._env_volume,
+            "sub_clock": getattr(self, "_sub_clock", 0),
+            "port_a_in": self.port_a_in,
+            "port_b_in": self.port_b_in,
+        }
+
+    def restore(self, state: dict) -> None:
+        self.regs = list(state.get("regs", [0] * REG_COUNT))
+        self._latch = int(state.get("latch", 0)) & 0x0F
+        self._tone_count = list(state.get("tone_count", [0, 0, 0]))
+        self._tone_out = list(state.get("tone_out", [0, 0, 0]))
+        self._rng = int(state.get("rng", 1)) & 0x1FFFF
+        self._noise_count = int(state.get("noise_count", 0))
+        self._env_count = int(state.get("env_count", 0))
+        self._env_step = int(state.get("env_step", 0))
+        self._env_attack = int(state.get("env_attack", 0))
+        self._env_hold = int(state.get("env_hold", 0))
+        self._env_alternate = int(state.get("env_alternate", 0))
+        self._env_holding = int(state.get("env_holding", 0))
+        self._env_volume = int(state.get("env_volume", 0))
+        self._sub_clock = int(state.get("sub_clock", 0))
+        self.port_a_in = int(state.get("port_a_in", 0xFF)) & 0xFF
+        self.port_b_in = int(state.get("port_b_in", 0xFF)) & 0xFF
+
     # ---- Output -------------------------------------------------------------
     def tone_output(self, chan: int) -> int:
         """1 = square wave high (or tone disabled = passes)."""

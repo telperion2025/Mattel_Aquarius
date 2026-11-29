@@ -254,6 +254,48 @@ class TestFrontendModel(unittest.TestCase):
         self._type(app2, "LIST")
         self.assertIn("PRINT 42", self._screen(app2))
 
+    def test_snapshot_restores_expansion_ram(self):
+        app = self._app(ram_pack_kb=16)
+        app.machine.bus.write(0x4000, 0x11)
+        app.machine.bus.write(0x7FFF, 0x22)
+        snap = app.snapshot()
+        app2 = self._app(ram_pack_kb=16)
+        app2.restore_snapshot(snap)
+        self.assertEqual(app2.machine.bus.read(0x4000), 0x11)
+        self.assertEqual(app2.machine.bus.read(0x7FFF), 0x22)
+
+    def test_snapshot_rejects_mismatched_expansion(self):
+        app = self._app(ram_pack_kb=16)
+        snap = app.snapshot()
+        app2 = self._app(ram_pack_kb=32)
+        with self.assertRaises(ValueError):
+            app2.restore_snapshot(snap)
+
+    def test_snapshot_restores_ay_generator_state(self):
+        app = self._app(mini_expander=True)
+        ay = app.machine.bus.ay
+        ay.address_w(7); ay.data_w(0x3E)
+        ay.address_w(0); ay.data_w(0x40)
+        ay.step(1234)
+        snap = app.snapshot()
+        app2 = self._app(mini_expander=True)
+        app2.restore_snapshot(snap)
+        self.assertEqual(app2.machine.bus.ay.state(), ay.state())
+
+    def test_snapshot_restores_tape_and_recording(self):
+        app = self._app()
+        bus = app.machine.bus
+        bus.set_tape_input([(100, 0), (200, 1), (300, 0)])
+        bus.arm_tape()
+        bus.tick(150)
+        app.deck.record(1, 100)
+        app.deck.record(0, 200)
+        snap = app.snapshot()
+        app2 = self._app()
+        app2.restore_snapshot(snap)
+        self.assertEqual(app2.machine.bus.tape_state(), bus.tape_state())
+        self.assertEqual(app2.deck.state(), app.deck.state())
+
     def test_snapshot_save_load(self):
         import tempfile
         app = self._app()

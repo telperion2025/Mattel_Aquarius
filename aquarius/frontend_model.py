@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import pathlib
+import zlib
 
 from .caq import caq_from_recording, caq_pulses, parse_caq
 from .cassette import TapeDeck
@@ -37,6 +38,16 @@ _DEFAULT_MANIFEST = ROOT / "docs" / "aquarius" / "manifest.md5"
 
 def verify_md5(data: bytes, expected: str) -> bool:
     return hashlib.md5(data).hexdigest() == expected.lower()
+
+
+def _pack_json(obj) -> str:
+    """Compact, compressed base64 for potentially large snapshot sub-states."""
+    raw = json.dumps(obj, separators=(",", ":")).encode()
+    return base64.b64encode(zlib.compress(raw, 9)).decode()
+
+
+def _unpack_json(text: str):
+    return json.loads(zlib.decompress(base64.b64decode(text)))
 
 
 class RomError(Exception):
@@ -210,21 +221,35 @@ class AquariusApp:
     def snapshot(self) -> dict:
         m = self.machine
         snap = {
-            "version": 1,
+            "version": 2,
             "cpu": m.state(),
             "ram": base64.b64encode(bytes(m.bus.ram)).decode(),
             "software_lock": m.bus.software_lock,
+            "expansion": [base64.b64encode(p).decode()
+                          for p in m.bus.expansion_state()],
+            "tape": _pack_json(m.bus.tape_state()),
+            "deck": _pack_json(self.deck.state()),
         }
         if m.bus.ay is not None:
-            snap["ay_regs"] = list(m.bus.ay.regs)
+            snap["ay"] = m.bus.ay.state()
         return snap
 
     def restore_snapshot(self, snap: dict) -> None:
         m = self.machine
         m.restore(snap["cpu"])
         m.bus.ram[:] = base64.b64decode(snap["ram"])
-        m.bus.software_lock = snap["software_lock"]
-        if "ay_regs" in snap and m.bus.ay is not None:
+        m.bus.software_lock = snap.get("software_lock", 0)
+        if "expansion" in snap:
+            m.bus.restore_expansion(
+                [base64.b64decode(p) for p in snap["expansion"]])
+        if "tape" in snap:
+            m.bus.restore_tape_state(_unpack_json(snap["tape"]))
+        if "deck" in snap:
+            self.deck.restore(_unpack_json(snap["deck"]))
+        if "ay" in snap and m.bus.ay is not None:
+            m.bus.ay.restore(snap["ay"])
+        elif "ay_regs" in snap and m.bus.ay is not None:
+            # v1 snapshots only carried the register file.
             for r, v in enumerate(snap["ay_regs"]):
                 m.bus.ay.address_w(r)
                 m.bus.ay.data_w(v)
