@@ -43,10 +43,13 @@ class TestBuild(unittest.TestCase):
 
     def test_eight_k_product_unchanged(self):
         # byte-identical guarantee: the 8 KB product must not drift
+        # [C 2026-11-30] re-pinned: pc_scroll src $3010/$3410 (col 16)
+        # fixed to $3028/$3428 (row 1 col 0); a scroll had shifted the
+        # screen left 16 bytes.  Approved monitor change.
         img = build()
         self.assertEqual(hashlib.sha256(img["rom"]).hexdigest(),
-                         "87f56cc18b36cff6824d08c74e66f8dcd1dd0f54"
-                         "835f0844255d18001eee2319")
+                         "3a7124ecca0216a663f0b4584289da3bbbc0c2ba"
+                         "7487f3eba8a4b85b2a560e44")
 
     def test_rom16_is_monitor_plus_bank(self):
         img = build()

@@ -144,7 +144,9 @@ class ProgramCase(unittest.TestCase):
         self.program(['10 FOR I=1 TO 2', '20 FOR J=1 TO 2',
                       '30 PRINT I;J', '40 NEXT J', '50 NEXT I'])
         self.assertEqual(self.command_output("RUN", settle=3000),
-                         ["11", "12", "21", "22"])
+                         # [10C-4a] numbers print MS-style with a
+                         # leading space, so I;J reads "1 1" now
+                         ["1 1", "1 2", "2 1", "2 2"])
 
     # errors ------------------------------------------------------------------
     def test_14_next_without_for(self):

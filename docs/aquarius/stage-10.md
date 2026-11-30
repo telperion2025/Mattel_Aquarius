@@ -326,6 +326,56 @@ House notes: the stage runs under the regular-commit policy
 immediately, and every in-progress file is mirrored to the
 aquarius-emulator knowledge .wip backups after each edit.
 
+## 10C-4a findings [C 2026-11-30]
+
+10C-4a shipped green: the evaluator, PRINT, assignment, FOR/NEXT
+and IF run on the MBF core (fadd/fsub/fmul/fdiv with round-to-
+nearest, fcmp, funpk, fl16/fl32/ft16/ft32, prf fixed/E-form).
+tests/test_stage10c4.py pins formats, variables and loops;
+tests/test_stage10c1/10c2 re-pinned from the 16-bit integer
+semantics to float semantics (7/2 = 3.5, 300*300 = 90000, no
+mod-2^16 wrap, MS leading-space number printing).
+
+Monitor fix (approved, first monitor change since 10C-1):
+pc_scroll copied rows up from $3010/$3410, which is row 0 col 16,
+not row 1 col 0 ($3028/$3428).  Every scroll shifted the screen
+left 16 bytes, reading as a 24-column right shift.  No test had
+ever scrolled before (10C-1..10C-3 pin scroll-free screens), so it
+survived three stages.  synth.u2 AND synth16.u2 re-pinned (sha256
+3a7124ec..., md5s in docs/aquarius/manifest.md5); the emulator's
+LDIR was exonerated by a direct harness test first.
+
+Bank core lessons [C 2026-11-30]:
+- fmov4 copies (HL) -> (DE).  Three call sites loaded the pair
+  reversed ("FOP = var" twice in x_next_body, "FACC = var" in
+  eval_factor), copying FOP/FACC INTO the variable and zeroing it.
+  The reversed FACC-site only looked right because FACC still held
+  the previous statement's value.  Pinned by
+  test_06_variable_reread.
+- fcmp clobbers B (fc_both loads it with the left exponent for the
+  exponent compare), so the FOR step sign now travels in RAM
+  (STEPTMP low byte) between the step evaluation and the exit
+  test; BIT keeps the fcmp carry.  Without this, NEXT always took
+  the negative-step branch and the loop never terminated.  Pinned
+  by test_09_for_next_terminates.
+- multi-byte left-shift normalizers run lo -> mid -> hi (carry
+  flows upward); or-instructions clear carry (two separate bugs);
+  fmul/fdiv need explicit round-to-nearest or truncation drifts
+  the x10 print scaling below 1 and mangles E-form; fdiv's pending
+  quotient bit must not be applied twice (fd_qdone applies it).
+- register-lifetime audit across calls: fsave destroys HL (pf_e3
+  reorders), a digit held in E died to `ld de,FACC+4` (f_num),
+  GTARG is el_stmt's pending-GOTO flag so pf's digit budget moved
+  to TMPFR, and the harness SP sentinel must sit at monitor SP
+  ($3FE0) or above or boot state corrupts and fakes cursor bugs.
+- prf prints a leading space for non-negative numbers (MS
+  doctrine), which also self-separates "PRINT 1+1;2+2" ("2 4").
+
+Harvest note: fltest.py (the 1000-case fdiv oracle vs an exact
+Python reference, 0 mismatches both signs) was a dev harness and
+is not shipped; its coverage is folded into the printed-format
+and loop pins above.
+
 ## 10C-3 design decisions [S 2026-11-30, spec before code]
 
 **Tape codec.**  CSAVE/CLOAD ride the monitor's own byte routines
