@@ -207,7 +207,7 @@ Delivered as specified, with these concrete results and deviations:
   len (raw code-tape block load, TOSEC framing) and CALL gained an
   optional stack-pointer argument; boot now probes for a 16K+ RAM
   pack and raises SP to $7FE0.  All new code is appended at the image
-  tail: PUTC $0286 / PRSTR $0311 / NEWLINE $0301 are unchanged.
+  tail: PUTC $028B / PRSTR $0316 / NEWLINE $0306 (re-pinned 2026-11-30: the earlier $0286/$0311/$0301 figures were stale; the assembler label table is authoritative) are unchanged.
   (own 5x7 font $20-$7F, quadrant blocks $80-$BF, dither $C0-$FF),
   `synth/build.py` (deterministic; `python3 -m synth.build`).
 - Images: `synth/dist/synth.u2` (8192 B, sha256

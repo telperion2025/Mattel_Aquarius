@@ -68,9 +68,10 @@ listing) and the S2 BASIC ROM dump itself. So:
   `CALL A000`.  This avoids the ROM-size collision entirely (the real
   ROM area is 8 KB and $3000+ must stay RAM for the program text), uses
   only a real Aquarius window, and leaves the $C000 cartridge slot
-  untouched.  The bank currently holds the Stage 10C entry stub
-  (`synth/basic_stub.asm`): "SYNTH BASIC 0.1", a not-yet-implemented
-  notice, and return to the monitor.  Emulator support: optional
+  untouched.  The bank now holds the Stage 10C-1 expression REPL
+  (`synth/basic.asm`, renamed from `basic_stub.asm` 2026-11-30):
+  banner, "]" prompt, PRINT/LET/BYE, and return to the monitor on
+  BYE (see "10C-1 findings").  Emulator support: optional
   `lang_rom` (8 KB) on the bus, overriding $A000-$BFFF only when
   mounted (stock expansion-RAM behaviour otherwise); frontend variant
   `synth16` splits the 16 KB file at build/manifest boundaries.
@@ -133,6 +134,10 @@ ROM, tests in tests/test_stage10_tapes.py.)
 N-Vaders boots from the synthetic ROM, tests/test_stage10b2.py;
 see "10B-2 findings".)
 10C-1 expression evaluator + PRINT/LET in the extended ROM.
+(DONE [C 2026-11-30]: the language bank is an interactive expression
+REPL with PRINT/LET/BYE, signed 16-bit integers, 26 variables and
+?SYNTAX error recovery; tests/test_stage10c1.py; see "10C-1
+findings".)
 10C-2 control flow (GOTO/IF/FOR), line editor, LIST/NEW/RUN.
 10C-3 tape in the token format; oracle round-trip gate.
 10C-4 Tier 1 completion; magazine-listing gate.
@@ -227,12 +232,57 @@ NOPs into the code.  Chain: POKE preamble, BLOAD 396B 1464,
 CALL 396B 7FE0 -> title screen, pc in the game.
 
 **Inter-bank contract preserved.**  All 10B-2 monitor code is
-appended at the image tail; PUTC $0286 / PRSTR $0311 / NEWLINE $0301
+appended at the image tail; PUTC $028B / PRSTR $0316 / NEWLINE $0306 (re-pinned 2026-11-30: the earlier $0286/$0311/$0301 figures were stale; the assembler label table is authoritative)
 are byte-identical at their pinned addresses (verified against the
 pre-10B-2 image), so the language bank needs no renumber.  The
 assembler gained 16-bit ADC/SBC HL,rr (ED-prefixed).  The 8 KB
 product sha256 pin moved to the rebuilt image (manifest md5s
 updated; both .b64 products regenerated).
+
+## 10C-1 findings [C 2026-11-30]
+
+**Scope.**  The language bank ($A000, entered via the monitor's
+`CALL A000`) is an interactive expression evaluator: PRINT, LET (with
+the bare `X=...` form), BYE, quoted strings, `;`/`,` separators (no
+implicit column gap; a trailing separator suppresses the newline),
+16-bit SIGNED integer arithmetic (literals 0..32767; `/` truncates
+toward zero; `*` and `+`/`-` wrap mod 2^16; MBF floats remain the
+10C-3 concern [TBD]), 26 integer variables A..Z (2 bytes each), and
+`?SYNTAX` error recovery that unwinds to a clean prompt.  Grammar in
+the `synth/basic.asm` header.  ASCII parsed directly, no
+tokenization until 10C-3.
+
+**Inter-bank contract, now build-enforced.**  `synth/build.py`
+INJECTS the PUTC/PRSTR/NEWLINE/GETKEY EQUs into the bank source from
+the monitor assembler's own label table and validates the pinned
+addresses (putc $028B / prstr $0316 / newline $0306), so the bank
+cannot drift from the monitor it calls into.  The monitor gained one
+tail-appended contract entry, GETKEY ($067E via `b_getkey`: one
+keyboard scan, A = key or 0); the bank builds its line input
+(echo, backspace, uppercase, NUL-terminate) on top of it.  The 8 KB
+product sha pin and the manifest md5s moved accordingly (procedure as
+10B-2).  Every future monitor addition must stay tail-appended or
+the build fails on the pin check.
+
+**Workspace (base 4K RAM).**  CURPTR $3A00, WRPTR $3A02, ERRSP $3A04
+(exec_line stack anchor for error unwinding), RETSP $3A06 (basic
+entry anchor for BYE), VARID $3A08, TMPCUR $3A0A, VARS $3A10 (26x2),
+LBUF $3A50 (64-byte line buffer).  Monitor occupies $3880-$38C5 +
+SP $3FE0; no collisions.
+
+**Emulator bugs found by writing real assembly (the point of the
+exercise).**  None in the Z80 core this time; every failure traced
+to interpreter-logic bugs, found and fixed in-session: (1) exec_line
+consumed the keyword lead character before dispatch, so `X=2+2` and
+`P=1` parsed one char late (keyword lead matching moved into the
+x_print/x_bye/x_let handlers via chkch, so a keyword mismatch falls
+back to assignment with the cursor intact); (2) f_num's mul10 kept
+1x accumulator in DE instead of 2x, silently computing 9*n+digit
+("PRINT 50*50" gave 45*45 = 2025); (3) f_paren and x_assign both
+reloaded HL after evaluating, clobbering the value with the cursor
+or the VARS pointer.  Direct-invoke register harness (poke regs, set
+SP/pc, run to a HALT loop) proved smul/udiv16 correct in isolation
+and pinned the bugs to the parse paths.
 
 ## Open issues
 

@@ -1,6 +1,6 @@
 """Deterministic build of the synthetic Aquarius ROM images (Stage 9).
 
-Builds from synth/rom_synth.asm and synth/basic_stub.asm (via synth.asm)
+Builds from synth/rom_synth.asm and synth/basic.asm (via synth.asm)
 and synth/chargen.py:
 
   synth/dist/synth.u2    8192-byte monitor product ($0000-$1FFF)
@@ -21,14 +21,23 @@ import os
 from .asm import Assembler
 from .chargen import build_chargen
 
+# [C 2026-11-30, Stage 10C-1] inter-bank contract: the language bank
+# calls into the monitor by pinned address.  These are the only
+# monitor symbols the bank may use; every monitor addition must be
+# tail-appended or the pins below catch the drift.
+CONTRACT_LABELS = ("putc", "prstr", "newline", "getkey")
+CONTRACT_PINS = {"putc": 0x028b, "prstr": 0x0316, "newline": 0x0306}
+INJECT_MARKER = ("; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected "
+                 "above this line by")
+
 ROM_SIZE = 8192
 CHARGEN_SIZE = 2048
 LANG_SIZE = 8192             # [C 2026-11-29] Stage 10 language bank
-LANG_BASE = 0xA000            # bank address (also the stub's org)        [C]
+LANG_BASE = 0xA000            # bank address (also the bank's org)   [C 2026-11-30]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 ASM_PATH = os.path.join(_HERE, "rom_synth.asm")
-STUB_PATH = os.path.join(_HERE, "basic_stub.asm")
+STUB_PATH = os.path.join(_HERE, "basic.asm")
 DIST_DIR = os.path.join(_HERE, "dist")
 
 
@@ -42,9 +51,33 @@ def build() -> dict:
     """
     with open(ASM_PATH, "r", encoding="utf-8") as fh:
         source = fh.read()
-    code = Assembler(source).assemble()
+    monitor = Assembler(source)
+    code = monitor.assemble()
     if code is None:
         raise RuntimeError("assembler returned no image")
+    # [C 2026-11-29] Stage 10: assemble the 16 KB product's language bank
+    with open(STUB_PATH, "r", encoding="utf-8") as fh:
+        bank_source_text = fh.read()
+    # [C 2026-11-30] inject the contract EQUs from the monitor's own
+    # label table and pin the fixed addresses, so the bank cannot
+    # silently drift from the monitor it calls into
+    contract_lines = []
+    for name in CONTRACT_LABELS:
+        if name not in monitor.labels:
+            raise RuntimeError(
+                "monitor label %r missing: contract broken" % name)
+        addr = monitor.labels[name]
+        if name in CONTRACT_PINS and addr != CONTRACT_PINS[name]:
+            raise RuntimeError(
+                "contract pin moved: %s is $%04x, expected $%04x "
+                "(all monitor additions must be tail-appended)"
+                % (name, addr, CONTRACT_PINS[name]))
+        contract_lines.append("%s EQU $%04x" % (name.upper(), addr))
+    contract_block = "\n".join(contract_lines) + "\n"
+    if INJECT_MARKER not in bank_source_text:
+        raise RuntimeError("basic.asm contract injection marker missing")
+    bank_source = bank_source_text.replace(
+        INJECT_MARKER, contract_block + INJECT_MARKER, 1)
     if len(code) > ROM_SIZE:
         raise RuntimeError(
             "ROM overflow: %d bytes emitted, %d available" % (len(code), ROM_SIZE))
@@ -52,19 +85,16 @@ def build() -> dict:
     chargen = build_chargen()
     if len(chargen) != CHARGEN_SIZE:
         raise RuntimeError("chargen size mismatch: %d" % len(chargen))
-    # [C 2026-11-29] Stage 10: assemble the 16 KB product's language bank
-    with open(STUB_PATH, "r", encoding="utf-8") as fh:
-        stub_source = fh.read()
-    stub_full = Assembler(stub_source).assemble()
-    if stub_full is None:
+    bank_full = Assembler(bank_source).assemble()
+    if bank_full is None:
         raise RuntimeError("language bank assembler returned no image")
-    # the stub assembles at org $A000, so the bank is the tail of its image
-    stub = stub_full[LANG_BASE:]
-    if len(stub) > LANG_SIZE:
+    # the bank assembles at org $A000, so the bank is the tail of its image
+    bank = bank_full[LANG_BASE:]
+    if len(bank) > LANG_SIZE:
         raise RuntimeError(
             "language bank overflow: %d bytes emitted, %d available"
-            % (len(stub), LANG_SIZE))
-    lang = bytes(stub) + b"\x00" * (LANG_SIZE - len(stub))
+            % (len(bank), LANG_SIZE))
+    lang = bytes(bank) + b"\x00" * (LANG_SIZE - len(bank))
     return {"rom": rom, "chargen": chargen, "lang": lang,
             "rom16": rom + lang}
 

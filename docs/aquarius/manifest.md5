@@ -19,7 +19,10 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 # decoded into decoded/roms/ by tools/decode_resources.py.  These are
 # the ONLY binaries this repository distributes.
 # Rebuild from source: python3 -m synth.build  (must reproduce these md5s).
-c5a71a8e815611ed5c34d31a57b2c42f  decoded/roms/synth.u2
+5f523d4e6695bbfb624df9523b088190  decoded/roms/synth.u2
 e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
 # [C 2026-11-29] Stage 10: the 16 KB product = monitor || language bank
-70e81daa909a3667f6eea61077a61ed5  decoded/roms/synth16.u2
+# [C 2026-11-30] Stage 10C-1: monitor gained the tail GETKEY contract
+# entry and the bank became the expression REPL; synth.u2 and
+# synth16.u2 md5s re-pinned accordingly
+4c47f0283779658c2334f580c0380ff3  decoded/roms/synth16.u2
