@@ -62,6 +62,8 @@
 ;   FTMP    $3A28    MBF float scratch
 ;   FPRN    $3A2C    prf digit staging + flags (8 bytes)
 ;   LOADFL  $3A34    b  store-ceiling mode flag (1 = CLOAD path)
+;   RNDSEED $3A36  w  RND LCG seed (cold start $0001) [10C-4b]
+;   RNDLAST $3A38    last RND value, 4 bytes (RND(0)) [10C-4b]
 ;   LBUF    $3A50    64-byte line buffer (NUL-terminated)
 ;   CSPTR   $3A44  w  control stack pointer (init CSBASE)
 ;   PTOP    $3A46  w  program end (first free byte after the records)
@@ -98,6 +100,8 @@ FWRK    EQU $3A18               ; float work: unpack blocks, product, saves
 FTMP    EQU $3A28               ; MBF scratch (prf master value, f_num temps)
 FPRN    EQU $3A2C               ; prf digit staging + flags (8 bytes)
 LOADFL  EQU $3A34               ; 1 while CLOAD inserts (ceiling selection)
+RNDSEED EQU $3A36               ; w  LCG seed, cold start $0001 [10C-4b]
+RNDLAST EQU $3A38               ; 4B last RND value (RND(0) repeat) [10C-4b]
 CSPTR   EQU $3A44
 PTOP    EQU $3A46
 VARSZ   EQU $68                 ; 26 x 4-byte float table above PTOP
@@ -149,6 +153,11 @@ basic:
     ld (PTOP),hl
     ld hl,CSBASE
     ld (CSPTR),hl
+    ld hl,$0001
+    ld (RNDSEED),hl          ; cold-start LCG seed [10C-4b]
+    ld hl,$0000
+    ld (RNDLAST),hl
+    ld (RNDLAST+2),hl
 b_loop:
     ld hl,b_prompt
     call PRSTR
@@ -524,8 +533,8 @@ do_print:
     jr z,pr_newline
     cp '"'
     jr z,pr_str
-    call eval_expr
-    call prf
+    call eval_or             ; full grammar: relops/NOT/AND/OR print
+    call prf                 ; MS-style: 1=1 prints -1 [10C-4b]
     jr pr_sep
 pr_str:
     inc hl
@@ -662,7 +671,7 @@ x_goto_body:
 
 ; IF rel THEN (number | statements); false skips the rest of the line
 x_if_body:
-    call eval_rel
+    call eval_or             ; full boolean grammar [10C-4b]
     ld a,(FACC)
     or a
     jr z,xi_false
@@ -992,7 +1001,7 @@ e1_sub:
     jr e1_loop
 
 eval_term:
-    call eval_factor
+    call eval_pow           ; ^ binds tighter than * and / [10C-4b]
 t_loop:
     call fpush
     call skipsp
@@ -1007,17 +1016,35 @@ t_loop:
 t_mul:
     inc hl
     ld (CURPTR),hl
-    call eval_factor
+    call eval_pow
     call fpopde
     call fmul               ; FACC = left * right
     jr t_loop
 t_div:
     inc hl
     ld (CURPTR),hl
-    call eval_factor
+    call eval_pow
     call fpopde
     call fdiv               ; FACC = left / right
     jr t_loop
+
+; eval_pow: factor [^ factor], right-associative, MS precedence
+; (^ binds tighter than * and /, looser than unary minus and
+; functions).  Left on the machine stack, right in FACC; fpow is
+; the repeated-squaring core.  [S/C 2026-11-30, 10C-4b]
+eval_pow:
+    call eval_factor
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp '^'
+    ret nz
+    inc hl
+    ld (CURPTR),hl
+    call fpush              ; left operand on the stack [10C-4b]
+    call eval_pow           ; right side associates right
+    call fpopde             ; FOP = left (base), FACC = right (n)
+    jp fpow
 
 eval_factor:
     call skipsp
@@ -1030,11 +1057,22 @@ eval_factor:
     cp '-'
     jr z,f_neg
     cp '.'
-    jr z,f_num
+    jp z,f_num               ; f_num sits past the fk_ block now [10C-4b]
     cp '0'
     jr c,f_var
     cp '9'+1
-    jr c,f_num
+    jp c,f_num               ; f_num sits past the fk_ block now [10C-4b]
+    ; function keywords, longest-match-first before a variable name;
+    ; on mismatch A still holds the first letter so f_var can take
+    ; it as a plain variable [10C-4b]
+    cp 'I'
+    jp z,fk_int
+    cp 'A'
+    jp z,fk_abs
+    cp 'S'
+    jp z,fk_s
+    cp 'R'
+    jp z,fk_rnd
 f_var:
     cp 'A'
     jp c,b_err
@@ -1054,17 +1092,17 @@ f_var:
 f_plus:
     inc hl
     ld (CURPTR),hl
-    jr eval_factor
+    jr eval_pow             ; unary + keeps ^ above it [10C-4b]
 f_neg:
     inc hl
     ld (CURPTR),hl
-    call eval_factor
+    call eval_pow           ; -X^2 = -(X^2), MS precedence [10C-4b]
     call fneg
     ret
 f_paren:
     inc hl
     ld (CURPTR),hl
-    call eval_expr
+    call eval_or             ; full grammar inside parens [10C-4b]
     call skipsp             ; FACC survives the ')' check
     ld hl,(CURPTR)
     ld a,(hl)
@@ -1073,6 +1111,377 @@ f_paren:
     inc hl
     ld (CURPTR),hl
     ret
+
+; ---------------------------------------------------------------------------
+; built-in functions [S/C 2026-11-30, 10C-4b].  Each fk_* matcher runs
+; with CURPTR at the first letter and A holding it; a mismatch reloads
+; A and falls into f_var so single-letter variables (I, A, S, R) still
+; work.  fk_paren parses "(expr)" with the full grammar.
+; ---------------------------------------------------------------------------
+fk_int:
+    ld hl,(CURPTR)
+    inc hl
+    ld a,(hl)
+    cp 'N'
+    jr nz,fk_ivar
+    inc hl
+    ld a,(hl)
+    cp 'T'
+    jr nz,fk_ivar
+    inc hl
+    ld (CURPTR),hl
+    call fk_paren
+    call f_int
+    ret
+fk_ivar:
+    ld a,'I'
+    jp f_var
+
+fk_abs:
+    ld hl,(CURPTR)
+    inc hl
+    ld a,(hl)
+    cp 'B'
+    jr nz,fk_avar
+    inc hl
+    ld a,(hl)
+    cp 'S'
+    jr nz,fk_avar
+    inc hl
+    ld (CURPTR),hl
+    call fk_paren
+    ld a,(FACC+3)
+    and $7f                ; clear the sign bit: |x|
+    ld (FACC+3),a
+    ret
+fk_avar:
+    ld a,'A'
+    jp f_var
+
+fk_s:
+    ld hl,(CURPTR)
+    inc hl
+    ld a,(hl)
+    cp 'G'
+    jr z,fk_sgn
+    cp 'Q'
+    jr z,fk_sqr
+    ld a,'S'
+    jp f_var
+fk_sgn:
+    inc hl
+    ld a,(hl)
+    cp 'N'
+    jr nz,fk_svar
+    inc hl
+    ld (CURPTR),hl
+    call fk_paren
+    call f_sgn
+    ret
+fk_sqr:
+    inc hl
+    ld a,(hl)
+    cp 'R'
+    jr nz,fk_svar
+    inc hl
+    ld (CURPTR),hl
+    call fk_paren
+    call f_sqr
+    ret
+fk_svar:
+    ld a,'S'
+    jp f_var
+
+fk_rnd:
+    ld hl,(CURPTR)
+    inc hl
+    ld a,(hl)
+    cp 'N'
+    jr nz,fk_rvar
+    inc hl
+    ld a,(hl)
+    cp 'D'
+    jr nz,fk_rvar
+    inc hl
+    ld (CURPTR),hl
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp '('
+    jr z,fk_rnd_arg
+    call rnd_next           ; bare RND advances the LCG
+    ret
+fk_rnd_arg:
+    inc hl
+    ld (CURPTR),hl
+    call eval_or
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp ')'
+    jp nz,b_err
+    inc hl
+    ld (CURPTR),hl
+    ld a,(FACC)
+    or a
+    jr z,fk_rnd_zero
+    call ft16               ; HL = n (signed word)
+    bit 7,h
+    jr nz,fk_rnd_neg
+    call rnd_next           ; n > 0: advance
+    ret
+fk_rnd_neg:
+    ld (RNDSEED),hl         ; n < 0: reseed with the word, then advance
+    call rnd_next
+    ret
+fk_rnd_zero:
+    ld hl,RNDLAST           ; RND(0): repeat the last value
+    ld de,FACC
+    call fmov4
+    ret
+fk_rvar:
+    ld a,'R'
+    jp f_var
+
+fk_paren:                   ; parse "(expr)" after a keyword; reuses
+    call skipsp             ; f_paren, which expects to sit on the '('
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp '('
+    jp nz,b_err
+    jp f_paren
+
+; f_int: FACC = floor(x); ft32 truncates toward zero, so a negative
+; non-integer needs one more decrement.  fl32 is positive-only, so a
+; negative x works on |x| and re-applies the sign; the sign travels
+; in FPRN+7 (idle in expressions).  [10C-4b]
+f_int:
+    ld a,(FACC)
+    or a
+    ret z
+    call fsave              ; FTMP = x
+    ld a,(FACC+3)
+    and $80
+    ld (FPRN+7),a           ; sign stash: 0 or $80
+    jr z,fi_abs
+    call fneg               ; work on |x|
+fi_abs:
+    call ft32               ; DE:HL = trunc(|x|)
+    ld (FWRK),hl
+    ld (FWRK+2),de
+    call fl32               ; FACC = trunc(|x|); FWRK keeps trunc
+    ld a,(FPRN+7)
+    or a
+    call nz,fneg            ; FACC = trunc(x), signed
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4              ; FOP = x
+    call fcmp               ; Z iff x is integral (fcmp leaves FWRK
+    ret z                   ; alone; fsub would have destroyed it)
+    ld a,(FPRN+7)
+    or a
+    ret z                   ; positive: floor = trunc
+    ld hl,fi_mone           ; negative fractional: FACC already holds
+    ld de,FOP               ; the signed trunc, and fl32 is not
+    call fmov4              ; idempotent (it consumes FWRK), so just
+    call fadd               ; add -1: FACC = trunc - 1
+    ret
+
+fi_mone:                    ; -1.0 [exp][m0][m1][m2|sign]
+    db $81,$00,$00,$80
+
+; f_sgn: FACC = -1 / 0 / 1 by the sign of FACC [10C-4b]
+f_sgn:
+    ld a,(FACC)
+    or a
+    ret z
+    ld a,(FACC+3)
+    bit 7,a
+    jr nz,fs_neg
+    call fone
+    ret
+fs_neg:
+    ld hl,fi_mone
+    ld de,FACC
+    jp fmov4
+
+; f_sqr: Newton iteration; g0 = 2^ceil((e+128)/2 - 129) with a pure
+; power-of-two mantissa lands within a factor of two of sqrt(x), so
+; 12 fixed iterations converge [10C-4b]
+f_sqr:
+    ld a,(FACC)
+    or a
+    ret z                   ; SQR(0) = 0
+    ld a,(FACC+3)
+    bit 7,a
+    jp nz,b_err             ; negative: ?SYNTAX
+    call fsave              ; FTMP = x
+    ld a,(FTMP)             ; g0 exp = 64 + e/2 (+1 when e odd)
+    srl a
+    adc a,$40
+    ld (FACC),a             ; g0 = 2^(g0exp-152), mantissa 1/2
+    xor a
+    ld (FACC+1),a
+    ld (FACC+2),a
+    ld (FACC+3),a
+    ld b,$0c                ; 12 iterations
+fs1:
+    push bc
+    call fpush              ; stack: g
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4              ; FOP = x
+    call fdiv               ; FACC = x/g
+    call fpopde             ; FOP = g
+    call fadd               ; FACC = x/g + g
+    ld a,(FACC)
+    dec a
+    ld (FACC),a             ; halve: next g
+    pop bc
+    djnz fs1
+    ret
+
+; fpow: FACC = x^n, FOP = x; n truncated to a signed 16-bit word
+; (|n| >= 32768 -> ?SYNTAX via ft16); repeated squaring with the
+; running exponent in FPRN+4/5 and the invert flag in FPRN+7, both
+; idle outside prf [10C-4b]
+fpow:
+    call ft16               ; HL = n; FOP = x survives
+    ld b,h
+    ld c,l
+    ld a,(FOP)
+    or a
+    jr nz,fw_xok
+    ld a,b                  ; x = 0: 0^0 = 1, 0^n>0 = 0, 0^n<0 error
+    or c
+    jr z,fw_xzero0
+    bit 7,b
+    jp nz,b_err             ; 0^-n: ?SYNTAX [10C-4b]
+    call fzero
+    ret
+fw_xzero0:
+    jp fone
+fw_xok:
+    ld hl,FOP
+    ld de,FTMP
+    call fmov4              ; base = x
+    ld hl,fw_one_c
+    ld de,FPRN
+    call fmov4              ; result = 1.0
+    bit 7,b
+    jr z,fw_pos
+    ld a,c                  ; n < 0: |n| = -n, invert at the end
+    cpl
+    ld c,a
+    ld a,b
+    cpl
+    ld b,a
+    inc bc
+    ld a,$01
+    ld (FPRN+7),a
+    jr fw_stash
+fw_pos:
+    xor a
+    ld (FPRN+7),a
+fw_stash:
+    ld a,b
+    ld (FPRN+5),a
+    ld a,c
+    ld (FPRN+4),a
+fw_loop:
+    ld a,(FPRN+4)
+    ld b,a
+    ld a,(FPRN+5)
+    or b
+    jr z,fw_end             ; exponent exhausted
+    ld a,(FPRN+4)
+    bit 0,a
+    jr z,fw_even
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4              ; FOP = base
+    ld hl,FPRN
+    ld de,FACC
+    call fmov4              ; FACC = result
+    call fmul
+    ld hl,FACC
+    ld de,FPRN
+    call fmov4              ; result = result * base
+fw_even:
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4
+    ld hl,FTMP
+    ld de,FACC
+    call fmov4
+    call fmul               ; base = base * base
+    ld hl,FACC
+    ld de,FTMP
+    call fmov4
+    ld a,(FPRN+5)           ; n >>= 1 (16-bit)
+    srl a
+    ld (FPRN+5),a
+    ld a,(FPRN+4)
+    rra
+    ld (FPRN+4),a
+    jr fw_loop
+fw_end:
+    ld hl,FPRN
+    ld de,FACC
+    call fmov4              ; FACC = result
+    ld a,(FPRN+7)
+    or a
+    ret z
+    ld hl,fw_one_c
+    ld de,FOP
+    call fmov4              ; n < 0: FACC = 1/result
+    call fdiv
+    ret
+
+fw_one_c:                    ; 1.0
+    db $81,$00,$00,$00
+
+; rnd_lcg: BC = seed -> HL = (seed*25173 + 13849) mod 2^16; shift-add
+; keeps the product exact in a word where the float path would round
+; (seed*25173 exceeds the 24-bit mantissa) [10C-4b]
+rnd_lcg:
+    ld hl,$0000             ; accumulator
+    ld de,$6255             ; addend = 25173 << 0
+    ld a,$10
+rl1:
+    bit 0,c
+    jr z,rl2
+    add hl,de
+rl2:
+    srl b                   ; seed >>= 1
+    rr c
+    ex de,hl
+    add hl,hl               ; addend <<= 1
+    ex de,hl
+    dec a
+    jr nz,rl1
+    ld de,$3619             ; + 13849 (was mistyped $3629)
+    add hl,de
+    ret
+
+; rnd_next: advance the LCG, FACC = seed/2^16 in [0,1); store the
+; value in RNDLAST for RND(0) [10C-4b]
+rnd_next:
+    ld hl,(RNDSEED)
+    ld b,h                  ; rnd_lcg takes its seed in BC (HL would
+    ld c,l                  ; be clobbered as the accumulator) [10C-4b]
+    call rnd_lcg
+    ld (RNDSEED),hl
+    ld a,h
+    or l
+    jp z,fzero
+    call fl16               ; FACC = seed
+    ld a,(FACC)
+    sub $10
+    ld (FACC),a            ; / 2^16
+    ld hl,FACC
+    ld de,RNDLAST
+    jp fmov4
 
 f_num:                      ; literal [digits][. digits] -> FACC
                             ; (positive; unary minus is f_neg's job)
@@ -1253,9 +1662,146 @@ f_n3:
     ret
 
 ; ---------------------------------------------------------------------------
-; relations: expr [relop expr]; true = 1.0, false = 0.0; no relop
+; boolean layers [S/C 2026-11-30, 10C-4b]: MS precedence
+;   OR < AND < NOT < relops < +- < */ < ^
+; Comparisons yield -1/0 (er_true); AND/OR/NOT are 16-bit
+; two's-complement BITWISE on ft16 of each operand (|v| >= 2^15 is
+; ?SYNTAX via ft16), the word converted back signed by fl16s.  NOT
+; is right-associative, AND/OR chain left-associatively like the
+; +- layer.  [C 2026-11-30]
+; ---------------------------------------------------------------------------
+eval_or:
+    call eval_and
+eo_loop:
+    call fpush
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp 'O'
+    jr nz,eo_ret
+    inc hl
+    ld a,(hl)
+    cp 'R'
+    jr nz,eo_ret
+    inc hl
+    ld (CURPTR),hl          ; consume OR
+    call eval_and           ; FACC = right
+    call fpopde             ; FOP = left (loop level: fpopde pops its
+                            ; own return, so it must sit at the loop
+                            ; frame, not inside a helper) [10C-4b]
+    call bw_words           ; HL = left word, DE = right word
+    call bw_or
+    call fl16s
+    jr eo_loop
+eo_ret:
+    call fpop
+    ret
+
+eval_and:
+    call eval_not
+ea_loop:
+    call fpush
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp 'A'
+    jr nz,ea_ret
+    inc hl
+    ld a,(hl)
+    cp 'N'
+    jr nz,ea_ret
+    inc hl
+    ld a,(hl)
+    cp 'D'
+    jr nz,ea_ret
+    inc hl
+    ld (CURPTR),hl          ; consume AND
+    call eval_not           ; FACC = right
+    call fpopde             ; FOP = left (loop level, see eo_loop)
+    call bw_words           ; HL = left word, DE = right word
+    call bw_and
+    call fl16s
+    jr ea_loop
+ea_ret:
+    call fpop
+    ret
+
+eval_not:                   ; NOT is right-associative and prefix-only
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp 'N'
+    jr nz,en_rel
+    inc hl
+    ld a,(hl)
+    cp 'O'
+    jr nz,en_rel
+    inc hl
+    ld a,(hl)
+    cp 'T'
+    jr nz,en_rel
+    inc hl
+    ld (CURPTR),hl          ; consume NOT
+    call eval_not
+    call ft16               ; HL = operand word
+    ld a,h
+    cpl
+    ld h,a
+    ld a,l
+    cpl
+    ld l,a                  ; word complement = bitwise NOT
+    call fl16s
+    ret
+en_rel:
+    jp eval_rel
+
+; bw_words: shared bitwise-chain conversion; on entry FACC = right
+; and FOP = left (both floats).  Returns HL = left word, DE = right
+; word.  [C 2026-11-30, 10C-4b]
+bw_words:
+    call ft16
+    push hl                 ; right word
+    ld hl,FOP
+    ld de,FACC
+    call fmov4              ; FACC = left
+    call ft16               ; HL = left word
+    pop de                  ; DE = right word
+    ret
+
+; bw_and / bw_or: HL = HL AND/OR DE, byte-wise [10C-4b]
+bw_and:
+    ld a,h
+    and d
+    ld h,a
+    ld a,l
+    and e
+    ld l,a
+    ret
+bw_or:
+    ld a,h
+    or d
+    ld h,a
+    ld a,l
+    or e
+    ld l,a
+    ret
+
+; fl16s: signed HL -> FACC (boolean results carry bit 15);
+; unsigned conversion would turn -1 into 65535 [10C-4b]
+fl16s:
+    bit 7,h
+    jp z,fl16               ; fl16 sits far below now [10C-4b]
+    push hl
+    call neghl
+    call fl16
+    call fneg
+    pop hl
+    ret
+
+; ---------------------------------------------------------------------------
+; relations: expr [relop expr]; true = -1.0 (MS), false = 0.0; no relop
 ; means the value itself is the condition (nonzero = true)
-; [C 2026-11-30, 10C-4a]
+; [C 2026-11-30, 10C-4a; -1 result 10C-4b]
 ; ---------------------------------------------------------------------------
 eval_rel:
     call eval_expr
@@ -1342,11 +1888,11 @@ er_r_gt:
     jr z,er_false
     jr er_true
 er_true:
-    call fone
+    call fone               ; comparisons yield -1.0, MS style [10C-4b]
+    call fneg
     ret
 er_false:
-    call fzero
-    ret
+    jp fzero
 
 ; scmp: signed compare of HL vs DE; Z if equal, C if HL < DE
 scmp:
@@ -3758,6 +4304,11 @@ KTAB:
     db 3,$87,"LET"
     db 3,$9f,"NEW"
     db 3,$89,"RUN"
+    db 3,$b2,"SGN"           ; [10C-4b] parity with tokens.py
+    db 3,$b3,"INT"
+    db 3,$b4,"ABS"
+    db 3,$b9,"SQR"
+    db 3,$ba,"RND"
     db 3,$ad,"AND"
     db 2,$ae,"OR"
     db 3,$a6,"NOT"

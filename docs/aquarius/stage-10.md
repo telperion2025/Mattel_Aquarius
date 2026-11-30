@@ -376,6 +376,100 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4b findings [C 2026-11-30]
+
+Implemented to the design above; all 20 tests in
+tests/test_stage10c4b.py green, the 10C-1/2/3/4 suites and
+stage10_product/stage10_tokens still pass.  Bugs and lessons from
+the bring-up, all [C 2026-11-30]:
+
+- **fpopde owns its return address.**  fpush/fpop/fpopde pop their
+  own return off the machine stack, so a helper called BETWEEN the
+  fpush'd float and the fpopde gets its own return address eaten as
+  operand data: the AND/OR chains initially routed fpopde through a
+  shared bw_tail helper and the pop landed one word high, filling
+  FOP with code addresses (a -1 left operand became 53 AB 81 00).
+  The bitwise chains now call fpopde at the loop frame (e1_add
+  style) and only the word conversion is shared (bw_words).  Same
+  rule broken the other way by a "space saving" tail jump: `jp
+  fpop` is invalid, fpop must be called.
+- **fl32 is not idempotent.**  It renormalizes FWRK in place, so
+  re-converting a stored trunc a second time re-bases the exponent
+  (N=3 became 1.5*2^31).  INT's negative-fraction path now just
+  adds -1 to the signed trunc already in FACC; the positive and
+  integral paths return the FACC set before the fcmp integrality
+  test (a first draft returned the fraction instead).
+- **SQR's start point.**  The spec's g = (x+1)/2 start needs 127+
+  Newton steps for large x; the implementation starts from the pure
+  power of two g0 = 2^ceil(e/2 + 64) - 152 scale, within a factor of
+  two of sqrt(x) for every exponent, so 12 fixed iterations with no
+  early exit converge (verified 1e-6 to 1e6 vs exact).
+- **Register contracts bite across helpers**: rnd_lcg takes its
+  seed in BC (HL is its accumulator), rnd_next must copy RNDSEED
+  there; and 13849 is $3619, not $3629 (the mistyped constant
+  shifted the whole chain by +16 and the first typed RND exposed
+  it).  The LCG now matches a Python reference over the chain, all
+  three RND modes.
+- **jr range across the growing bank**: keyword dispatch sits far
+  from f_num, so the digit checks in eval_factor became `jp` (and
+  the fk_ matchers `jp z,fk_*`); injected contract EQUs shift
+  assembler line numbers by 8, so error line N means basic.asm N-8.
+- **Bank fits again** by sharing: fk_paren reuses f_paren
+  (skipsp + expect '('), the AND/OR loops share bw_words, and
+  fmov4/fone/fzero/fadd/fdiv/fpop-tail call sites tail-jump where
+  the callee is a plain `ret` routine.
+- **Non-integer exponents**: x^n truncates n toward zero via ft16
+  (PRINT 2^0.5 prints 1), consistent with the evaluator's integer
+  doctrine; the oracle's LOG/EXP path stays [TBD] with the trig
+  tier.
+- RND(0) before any advancing RND prints 0: RNDLAST is zeroed at
+  bank boot (cold seed $0001 per spec).
+
+## 10C-4b design decisions [S 2026-11-30, spec before code]
+
+Numeric functions and boolean operators, per the 10C-4 ladder.  All
+decisions below are format-visible oracles where noted; the rest are
+ours and documented.
+
+**Precedence.**  Two new layers above the existing ones, MS order:
+`eval_or` (lowest) > `eval_and` > `eval_not` > `eval_rel` (relops) >
+`+ -` > `* /` > `^` (new layer between term and factor) > unary `-`.
+`NOT` is right-associative (`NOT NOT X` legal); `AND`/`OR` are
+left-associative chains.  IF's condition becomes `eval_or`; GOTO/FOR
+sites still call `eval_expr` (no boolean context).
+
+**Boolean doctrine (MS).**  Comparisons now yield -1 (true) / 0
+(false), not 1.0: `AND`/`OR`/`NOT` are 16-bit two's-complement
+BITWISE ops on the ft16 conversion of each operand (|v| >= 2^15 ->
+?SYNTAX), result fl16'd back to FACC.  IF still tests nonzero, so
+existing programs are unaffected, but PRINT of a comparison now
+shows -1 like the oracle.  This re-pins 10C-4a's "true = 1.0" back
+to the 10C-2 doctrine.
+
+**Functions** (eval_factor, keyword-first; all take `(...)` except
+RND which also allows a bare call):
+- `INT(x)`: MS floor (largest integer <= x), 32-bit range via
+  ft32/fl32; negative non-integers decrement one.
+- `ABS(x)`: clear the sign bit of FACC+3.
+- `SGN(x)`: -1 / 0 / 1.
+- `RND`: deterministic 16-bit LCG of ours (documented, not MS's):
+  seed' = (25173*seed + 13849) mod 65536, value = seed'/65536 in
+  [0,1).  `RND(n>0)` and bare `RND` advance; `RND(0)` repeats the
+  last value; `RND(n<0)` reseeds with ft16(n) then advances.
+  Seed/last live at RNDSEED $3A36 / RNDLAST $3A38 (4 bytes).
+  First seed at cold start: $0001.
+- `SQR(x)`: Newton (g = (g + x/g)/2 from g = (x+1)/2), 16
+  iterations with an early exit on g^2 == x; x < 0 -> ?SYNTAX;
+  SQR(0) = 0.
+- `x ^ n`: repeated squaring, exponent truncated toward zero;
+  |n| >= 32768 -> ?SYNTAX; n < 0 computes 1 / x^-n; 0^0 = 1,
+  0^-n -> ?SYNTAX.  Non-integer exponents are [TBD] (exp2/log2
+  later; the oracle supports them, so this closes only when the
+  trig tier lands).
+- `INT/ABS/SGN/RND/SQR` join KTAB (SGN $B2, INT $B3, ABS $B4,
+  SQR $B9, RND $BA, the 10A-1 pins) so CSAVE bytes stay identical
+  to synth/tokens.py's tokenize_body.
+
 ## 10C-3 design decisions [S 2026-11-30, spec before code]
 
 **Tape codec.**  CSAVE/CLOAD ride the monitor's own byte routines
