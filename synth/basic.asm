@@ -242,7 +242,15 @@ el_stmt:
     ld hl,(GTARG)
     ld a,h
     or l
-    ret z                    ; no pending GOTO: back to the prompt
+    jp nz,el_goto
+    ld hl,(CURLINE)
+    ld a,h
+    or l
+    ret z                    ; nothing running: back to the prompt
+    jp rl_tail               ; a direct RETURN finished a resumed
+                             ; program line: continue the run loop
+                             ; from its link.  [C 2026-12-01]
+el_goto:
     call find_line
     jp c,b_err               ; missing target
     ld (CURLINE),hl
@@ -264,6 +272,11 @@ run_loop:
     add hl,de
     ld (CURPTR),hl          ; body
     call exec_stmt
+rl_tail:
+    ld hl,(CURLINE)
+    ld a,h
+    or l
+    ret z                    ; END/STOP zeroed it: stop here [10C-4c]
     ld hl,(GTARG)
     ld a,h
     or l
@@ -321,6 +334,10 @@ es_top:
     jp z,x_for
     cp 'C'
     jp z,x_cscl
+    cp 'E'
+    jp z,x_end
+    cp 'S'
+    jp z,x_stop
     jp x_assign
 es_colon:
     inc hl
@@ -341,35 +358,25 @@ es_next:
 ; ---------------------------------------------------------------------------
 ; keyword matchers: mismatch falls back to assignment (restcur first)
 ; ---------------------------------------------------------------------------
+; keyword matchers: kw never advances the cursor on mismatch, so the
+; assignment fallback re-parses from the original position; x_bye's
+; post-match fallback still uses savecur/restcur [10C-4c]
 x_print:
-    call savecur
-    ld a,'P'
-    call chkch
-    jp nz,x_as
-    ld a,'R'
-    call chkch
-    jp nz,x_as
-    ld a,'I'
-    call chkch
-    jp nz,x_as
-    ld a,'N'
-    call chkch
-    jp nz,x_as
-    ld a,'T'
-    call chkch
+    ld hl,kws_poke
+    ld b,4
+    call kw
+    jp z,x_poke_body
+    ld hl,kws_print
+    ld b,5
+    call kw
     jp nz,x_as
     jp do_print
 
 x_bye:
     call savecur
-    ld a,'B'
-    call chkch
-    jp nz,x_as
-    ld a,'Y'
-    call chkch
-    jp nz,x_as
-    ld a,'E'
-    call chkch
+    ld hl,b_byestr
+    ld b,$03
+    call kw
     jp nz,x_as
     call skipsp
     ld hl,(CURPTR)
@@ -386,109 +393,101 @@ x_bye_ok:
 
 ; L: LET / LIST
 x_letlist:
-    call savecur
-    ld a,'L'
-    call chkch
-    jp nz,x_as
-    ld a,'E'
-    call chkch
-    jp z,xll_let
-    ld a,'I'
-    call chkch
-    jp nz,x_as
-    ld a,'S'
-    call chkch
-    jp nz,x_as
-    ld a,'T'
-    call chkch
-    jp nz,x_as
-    jp x_list_body
-xll_let:
-    ld a,'T'
-    call chkch
+    ld hl,kws_list
+    ld b,4
+    call kw
+    jp z,x_list_body
+    ld hl,kws_let
+    ld b,3
+    call kw
     jp nz,x_as
     jp x_assign
 
 ; N: NEW / NEXT
 x_newnext:
-    call savecur
-    ld a,'N'
-    call chkch
-    jp nz,x_as
-    ld a,'E'
-    call chkch
-    jp nz,x_as
-    ld a,'W'
-    call chkch
-    jp z,xnn_new
-    ld a,'X'
-    call chkch
-    jp nz,x_as
-    ld a,'T'
-    call chkch
+    ld hl,kws_new
+    ld b,3
+    call kw
+    jp z,x_new_body
+    ld hl,kws_next
+    ld b,4
+    call kw
     jp nz,x_as
     jp x_next_body
-xnn_new:
-    jp x_new_body
 
-; R: RUN
+; R: RUN / RETURN
 x_run:
-    call savecur
-    ld a,'R'
-    call chkch
-    jp nz,x_as
-    ld a,'U'
-    call chkch
-    jp nz,x_as
-    ld a,'N'
-    call chkch
+    ld hl,kws_return
+    ld b,6
+    call kw
+    jp z,x_return_body
+    ld hl,kws_run
+    ld b,3
+    call kw
     jp nz,x_as
     jp x_run_body
 
-; G: GOTO
+; G: GOTO / GOSUB
 x_goto:
-    call savecur
-    ld a,'G'
-    call chkch
-    jp nz,x_as
-    ld a,'O'
-    call chkch
-    jp nz,x_as
-    ld a,'T'
-    call chkch
-    jp nz,x_as
-    ld a,'O'
-    call chkch
+    ld hl,kws_gosub
+    ld b,5
+    call kw
+    jp z,x_gosub_body
+    ld hl,kws_goto
+    ld b,4
+    call kw
     jp nz,x_as
     jp x_goto_body
 
 ; I: IF
 x_if:
-    call savecur
-    ld a,'I'
-    call chkch
-    jp nz,x_as
-    ld a,'F'
-    call chkch
+    ld hl,kws_if
+    ld b,2
+    call kw
     jp nz,x_as
     jp x_if_body
 
 ; F: FOR
 x_for:
-    call savecur
-    ld a,'F'
-    call chkch
-    jp nz,x_as
-    ld a,'O'
-    call chkch
-    jp nz,x_as
-    ld a,'R'
-    call chkch
+    ld hl,kws_for
+    ld b,3
+    call kw
     jp nz,x_as
     jp x_for_body
 
+; E: END
+x_end:
+    ld hl,kws_end
+    ld b,3
+    call kw
+    jp nz,x_as
+    jp x_end_body
+
+; S: STOP
+x_stop:
+    ld hl,kws_stop
+    ld b,4
+    call kw
+    jp nz,x_as
+    jp x_stop_body
+
+; C: CSAVE / CLEAR / CLOAD
+x_cscl:
+    ld hl,kws_csave
+    ld b,5
+    call kw
+    jp z,x_csave
+    ld hl,kws_clear
+    ld b,5
+    call kw
+    jp z,x_clear_body
+    ld hl,kws_cload
+    ld b,5
+    call kw
+    jp nz,x_as
+    jp x_cload
+
 x_as:
-    call restcur
     jp x_assign
 
 ; ---------------------------------------------------------------------------
@@ -669,6 +668,134 @@ x_goto_body:
     jp nz,b_err              ; GOTO ends the line
     ret
 
+; GOSUB n: like GOTO, plus a GOSUB frame for RETURN [10C-4c]
+x_gosub_body:
+    call skipsp
+    call f_num
+    call ft16
+    ld a,h
+    or l
+    jp z,b_err               ; line 0 invalid
+    ld (GTARG),hl
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    or a
+    jp nz,b_err              ; GOSUB ends the line
+    ; frame := [$FF tag][pad][line w][cursor w]; FRAMESZ shared
+    ; with FOR, same CSLIMIT ceiling and ?OM [10C-4c]
+    ld hl,(CSPTR)
+    ld de,FRAMESZ
+    add hl,de
+    ld de,CSLIMIT
+    or a
+    sbc hl,de
+    jp nc,b_om
+    ld hl,(CSPTR)
+    ld (hl),$ff
+    inc hl
+    inc hl
+    ld de,(CURLINE)
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    inc hl
+    ld de,(CURPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    ld hl,(CSPTR)
+    ld de,FRAMESZ
+    add hl,de
+    ld (CSPTR),hl
+    ret
+
+; RETURN: pop a GOSUB frame and continue its line via es_top
+x_return_body:
+    ld hl,(CSPTR)
+    ld de,CSBASE
+    or a
+    sbc hl,de
+    jp z,b_err               ; RETURN without GOSUB
+    ld hl,(CSPTR)
+    ld de,FRAMESZ
+    or a
+    sbc hl,de                ; HL = top frame
+    ld a,(hl)
+    cp $ff
+    jp nz,b_err              ; top frame is a FOR frame
+    ld (CSPTR),hl            ; pop
+    inc hl
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld (CURLINE),de
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld (CURPTR),de
+    jp es_top                ; finish the caller line; run loop
+                             ; follows its link.  Direct mode
+                             ; (frame line 0) resumes the direct
+                             ; line and b_loop finishes it.
+
+; END: stop execution silently; rest of line discarded [10C-4c]
+x_end_body:
+    ld hl,$0000
+    ld (CURLINE),hl
+    ld (GTARG),hl
+    ret
+
+; STOP: like END, prints BREAK IN <lineno> first [10C-4c]
+x_stop_body:
+    ld hl,(CURLINE)
+    ld a,h
+    or l
+    jr z,xs_got
+    inc hl
+    inc hl                   ; skip the record link: lineno at +2
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ex de,hl
+xs_got:
+    ld (STEPTMP),hl          ; idle in statements (NEXT is transient)
+    ld hl,b_breakmsg
+    call PRSTR
+    ld hl,(STEPTMP)
+    call prnum
+    call NEWLINE
+    ld hl,$0000
+    ld (CURLINE),hl
+    ld (GTARG),hl
+    ret
+
+; CLEAR: clear the variables only [10C-4c]
+x_clear_body:
+    call clr_vars
+    jp es_next
+
+; POKE addr,val: two integer contexts of the float engine [10C-4c]
+x_poke_body:
+    call eval_or
+    call ft16u
+    push hl                   ; addr
+    call skipsp
+    ld a,','
+    call chkch
+    jp nz,b_err
+    call eval_or
+    call ft16
+    ld a,h
+    or a
+    jp nz,b_err               ; value must be 0..255 [ours: strict]
+    ld a,l
+    pop hl
+    ld (hl),a                 ; ROM writes are bus no-ops
+    jp es_next
+
 ; IF rel THEN (number | statements); false skips the rest of the line
 x_if_body:
     call eval_or             ; full boolean grammar [10C-4b]
@@ -676,17 +803,9 @@ x_if_body:
     or a
     jr z,xi_false
     call skipsp
-    ld a,'T'
-    call chkch
-    jp nz,b_err
-    ld a,'H'
-    call chkch
-    jp nz,b_err
-    ld a,'E'
-    call chkch
-    jp nz,b_err
-    ld a,'N'
-    call chkch
+    ld hl,kws_then
+    ld b,4
+    call kw
     jp nz,b_err
     call skipsp
     ld hl,(CURPTR)
@@ -729,33 +848,19 @@ x_for_body:
     ld hl,FACC
     call fmov4              ; var = start
     call skipsp
-    ld a,'T'
-    call chkch
-    jp nz,b_err
-    ld a,'O'
-    call chkch
+    ld hl,kws_to
+    ld b,2
+    call kw
     jp nz,b_err
     ; limit@ points at the limit expression; evaluate to advance only
     ld hl,(CURPTR)
     ld (LIMTMP),hl
     call eval_expr          ; limit (value discarded)
     call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
-    cp 'S'
+    ld hl,kws_step
+    ld b,4
+    call kw
     jr nz,xf_def
-    ld a,'S'
-    call chkch
-    jp nz,b_err
-    ld a,'T'
-    call chkch
-    jp nz,b_err
-    ld a,'E'
-    call chkch
-    jp nz,b_err
-    ld a,'P'
-    call chkch
-    jp nz,b_err
     ld hl,(CURPTR)
     ld (STEPTMP),hl         ; step@
     call eval_expr          ; step (value discarded)
@@ -1073,6 +1178,8 @@ eval_factor:
     jp z,fk_s
     cp 'R'
     jp z,fk_rnd
+    cp 'P'
+    jp z,fk_peek
 f_var:
     cp 'A'
     jp c,b_err
@@ -1119,36 +1226,21 @@ f_paren:
 ; work.  fk_paren parses "(expr)" with the full grammar.
 ; ---------------------------------------------------------------------------
 fk_int:
-    ld hl,(CURPTR)
-    inc hl
-    ld a,(hl)
-    cp 'N'
+    ld hl,kws_int
+    ld b,$03
+    call kw
     jr nz,fk_ivar
-    inc hl
-    ld a,(hl)
-    cp 'T'
-    jr nz,fk_ivar
-    inc hl
-    ld (CURPTR),hl
     call fk_paren
-    call f_int
-    ret
+    jp f_int
 fk_ivar:
     ld a,'I'
     jp f_var
 
 fk_abs:
-    ld hl,(CURPTR)
-    inc hl
-    ld a,(hl)
-    cp 'B'
+    ld hl,kws_abs
+    ld b,$03
+    call kw
     jr nz,fk_avar
-    inc hl
-    ld a,(hl)
-    cp 'S'
-    jr nz,fk_avar
-    inc hl
-    ld (CURPTR),hl
     call fk_paren
     ld a,(FACC+3)
     and $7f                ; clear the sign bit: |x|
@@ -1159,51 +1251,28 @@ fk_avar:
     jp f_var
 
 fk_s:
-    ld hl,(CURPTR)
-    inc hl
-    ld a,(hl)
-    cp 'G'
+    ld hl,kws_sgn
+    ld b,$03
+    call kw
     jr z,fk_sgn
-    cp 'Q'
-    jr z,fk_sqr
-    ld a,'S'
-    jp f_var
+    ld hl,kws_sqr
+    ld b,$03
+    call kw
+    jr nz,fk_svar
+    call fk_paren
+    jp f_sqr
 fk_sgn:
-    inc hl
-    ld a,(hl)
-    cp 'N'
-    jr nz,fk_svar
-    inc hl
-    ld (CURPTR),hl
     call fk_paren
-    call f_sgn
-    ret
-fk_sqr:
-    inc hl
-    ld a,(hl)
-    cp 'R'
-    jr nz,fk_svar
-    inc hl
-    ld (CURPTR),hl
-    call fk_paren
-    call f_sqr
-    ret
+    jp f_sgn
 fk_svar:
     ld a,'S'
     jp f_var
 
 fk_rnd:
-    ld hl,(CURPTR)
-    inc hl
-    ld a,(hl)
-    cp 'N'
+    ld hl,kws_rnd
+    ld b,$03
+    call kw
     jr nz,fk_rvar
-    inc hl
-    ld a,(hl)
-    cp 'D'
-    jr nz,fk_rvar
-    inc hl
-    ld (CURPTR),hl
     call skipsp
     ld hl,(CURPTR)
     ld a,(hl)
@@ -1241,6 +1310,22 @@ fk_rnd_zero:
     ret
 fk_rvar:
     ld a,'R'
+    jp f_var
+
+; PEEK(addr): a full expression; unsigned 16-bit address [10C-4c]
+fk_peek:
+    ld hl,kws_peek
+    ld b,$04
+    call kw
+    jr nz,fk_pvar
+    call fk_paren
+    call ft16u
+    ld a,(hl)
+    ld l,a
+    ld h,$00
+    jp fl16
+fk_pvar:
+    ld a,'P'
     jp f_var
 
 fk_paren:                   ; parse "(expr)" after a keyword; reuses
@@ -1485,14 +1570,20 @@ rnd_next:
 
 f_num:                      ; literal [digits][. digits] -> FACC
                             ; (positive; unary minus is f_neg's job)
+                            ; [10C-4c] float accumulator: FACC =
+                            ; FACC*10 + digit per digit, exact below
+                            ; 2^24 and round-to-nearest beyond it
+                            ; (MS-style literal parsing), ?SYNTAX at
+                            ; 2^30 (exp >= $A1, ours); the fraction
+                            ; divides by 10 per post-point digit
+                            ; (f_n3).  Flags in
+                            ; FPRN+4 (seen digit; fpow scratch, idle),
+                            ; FPRN+5 (seen point), FPRN+6 (count).
+    call fzero
     xor a
-    ld (FWRK),a
-    ld (FWRK+1),a
-    ld (FWRK+2),a
-    ld (FWRK+3),a
-    ld (FPRN+5),a           ; seen-point flag
-    ld c,$00                ; digits after the point
-    ld b,$00                ; seen-digit flag
+    ld (FPRN+4),a
+    ld (FPRN+5),a
+    ld (FPRN+6),a
 f_n1:
     ld hl,(CURPTR)
     ld a,(hl)
@@ -1500,130 +1591,44 @@ f_n1:
     jp c,f_nchk
     cp $0a
     jp nc,f_nchk
-    ld e,a                  ; the digit
-    ; N = N*10 + digit, 32-bit; bound first: high byte <= $18
-    ld a,(FWRK+3)
-    cp $19
-    jp nc,b_err
-    ; N2 = N << 1 into FWRK+4..7
-    ld hl,FWRK
-    ld a,(hl)
-    add a,a
-    ld (FWRK+4),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (FWRK+5),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (FWRK+6),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (FWRK+7),a
-    ; N <<= 3 (three 32-bit shifts)
-    ld hl,FWRK
-    ld a,(hl)
-    add a,a
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    ld hl,FWRK
-    ld a,(hl)
-    add a,a
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    ld hl,FWRK
-    ld a,(hl)
-    add a,a
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    inc hl
-    ld a,(hl)
-    rla
-    ld (hl),a
-    ; N += digit FIRST: the N2 add below loads DE = FWRK+4 and
-    ; would destroy the digit held in E  [C 2026-11-30]
-    ld hl,FWRK
-    ld a,(hl)
-    add a,e
-    ld (hl),a
-    ; N += N2
-    ld hl,FWRK
-    ld de,FWRK+4
-    ld a,(de)
-    add a,(hl)
-    ld (hl),a
-    inc hl
-    inc de
-    ld a,(de)
-    adc a,(hl)
-    ld (hl),a
-    inc hl
-    inc de
-    ld a,(de)
-    adc a,(hl)
-    ld (hl),a
-    inc hl
-    inc de
-    ld a,(de)
-    adc a,(hl)
-    ld (hl),a
-    jr nc,f_nadv
-    inc hl
-    ld a,(hl)
-    inc a
-    ld (hl),a
-    jr nz,f_nadv
-    inc hl
-    ld a,(hl)
-    inc a
-    ld (hl),a
-    jr nz,f_nadv
-    inc hl
-    ld a,(hl)
-    inc a
-    ld (hl),a
-    jr nz,f_nadv
-    jp b_err
-f_nadv:
+    ld e,a                  ; the digit (fmul/fadd clobber DE: saved)
+    push de
+    ld hl,FACC
+    ld de,FTMP
+    call fmov4              ; FTMP = val
+    ld hl,pf_cten
+    ld de,FACC
+    call fmov4              ; FACC = 10.0
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4              ; FOP = val
+    call fmul               ; FACC = val * 10
+    ld hl,FACC
+    ld de,FTMP
+    call fmov4              ; FTMP = product
+    pop de
+    ld a,e
+    ld l,a
+    ld h,$00
+    call fl16               ; FACC = digit (fl16 clobbers B only)
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4
+    call fadd               ; FACC = product + digit
+    ld a,(FACC)
+    cp $a1
+    jp nc,b_err             ; past 2^30: literal too large [ours]
     ld hl,(CURPTR)
     inc hl
     ld (CURPTR),hl
-    ld b,$01
+    ld a,$01
+    ld (FPRN+4),a
     ld a,(FPRN+5)
     or a
     jp z,f_n1
-    inc c
+    ld a,(FPRN+6)
+    inc a
+    ld (FPRN+6),a
     jp f_n1
 f_nchk:
     ld hl,(CURPTR)
@@ -1639,11 +1644,10 @@ f_nchk:
     ld (FPRN+5),a
     jp f_n1
 f_nend:
-    ld a,b
+    ld a,(FPRN+4)
     or a
     jp z,b_err             ; no digits at all
-    call fl32               ; FACC = N
-    ld a,c
+    ld a,(FPRN+6)
     or a
     ret z
     ld (FPRN+6),a
@@ -3094,6 +3098,32 @@ ft_z:
     ld hl,$0000
     ret
 
+; ft16u: FACC -> HL unsigned 0..65535; ?SYNTAX if v < 0 or
+; v >= 65536 (POKE/PEEK addresses above $7FFF are normal: the bank
+; itself sits at $A000) [10C-4c]
+ft16u:
+    ld a,(FACC+3)
+    and $80
+    jp nz,b_err            ; negative
+    ld a,(FACC)
+    or a
+    jr z,ft_z
+    cp $91
+    jp nc,b_err
+    ld c,a
+    ld a,$98
+    sub c
+    ld b,a
+    ld a,(FACC+3)
+    and $7f
+    add a,$80
+    ld c,a
+    ld a,(FACC+2)
+    ld d,a
+    ld a,(FACC+1)
+    ld e,a
+    jp ft1                 ; sign already checked: returns as-is
+
 ; fl32: 32-bit N at FWRK (lo..hi) -> FACC (positive)
 fl32:
     ld a,(FWRK)
@@ -3932,41 +3962,6 @@ sld2_noshift:
 ; C: CSAVE / CLOAD
 ; 'C'; CSAVE spells S-A-V-E, CLOAD spells L-O-A-D, and the whole
 ; keyword must be consumed so rdqname sees the quoted name.
-x_cscl:
-    call savecur
-    ld a,'C'
-    call chkch
-    jp nz,x_as
-    call savecur              ; cursor just past 'C'
-    ld a,'S'
-    call chkch
-    jp nz,cscl_load
-    ld a,'A'
-    call chkch
-    jp nz,cscl_load
-    ld a,'V'
-    call chkch
-    jp nz,cscl_load
-    ld a,'E'
-    call chkch
-    jp nz,cscl_load
-    jp x_csave
-cscl_load:
-    call restcur               ; back to just past 'C'
-    ld a,'L'
-    call chkch
-    jp nz,x_as
-    ld a,'O'
-    call chkch
-    jp nz,x_as
-    ld a,'A'
-    call chkch
-    jp nz,x_as
-    ld a,'D'
-    call chkch
-    jp nz,x_as
-    jp x_cload
-
 ; rdqname: parse "NAME" (1-6 chars) into TAPENM, $00-padded.
 ; DE walks TAPENM; CURPTR walks the line: the name pointer must not
 ; share a register with the cursor reload (10C-3 finding).
@@ -4139,7 +4134,8 @@ twr_count:
 
 ; csv_tok: HL = ASCII body (NUL-terminated) -> token bytes to tape.
 ; Comparisons are token PAIRS per the oracle table (<= $B1$B0,
-; >= $AF$B0, <> $B1$AF); keywords are longest-match-first from KTAB;
+; >= $AF$B0, <> $B1$AF); keywords are longest-match-first over the
+; full packed keyword set (RLEN/RSTR) [10C-4c];
 ; quoted strings pass verbatim.  Scratch: TMPCUR = source pointer,
 ; LIMTMP = match start, STEPTMP = entry base (CSAVE-only, the FOR
 ; scratch is idle here).
@@ -4159,27 +4155,48 @@ ctk_loop:
     cp '='
     jp z,ctk_eq
     ld (LIMTMP),hl
-    ld de,KTAB
-ctk_ent:
-    ld a,(de)
-    or a
-    jp z,ctk_lit            ; end of table: literal character
-    ld (STEPTMP),de
-    ld b,a                   ; keyword length
-    inc de
-    inc de                   ; keyword chars
-    ld hl,(LIMTMP)
-ctk_cmp:
-    ld a,(de)
+    ; keyword scan [10C-4c]: the full 75-entry set, longest match
+    ; first: seven passes by length, entries walked in token order
+    ; with a running RSTR offset.  FPRN+4 = index, FPRN+7 = pass
+    ; length (fpow/INT scratch, idle during CSAVE tokenization).
+    ld a,$07
+    ld (FPRN+7),a
+ctk_p:
+    xor a
+    ld (FPRN+4),a           ; entry index
+    ld hl,$0000
+    ld (STEPTMP),hl         ; RSTR offset
+ctk_e:
+    ld a,(FPRN+4)
+    cp $4b
+    jr z,ctk_np
+    ld e,a
+    ld d,$00
+    push de
+    ld hl,RLEN
+    add hl,de
+    ld a,(hl)               ; len(idx)
+    ld b,a
+    pop de
+    ld a,(FPRN+7)
+    cp b
+    jr nz,ctk_sk
+    ld hl,(STEPTMP)
+    ld de,RSTR
+    add hl,de               ; HL = keyword chars
+    ld de,(LIMTMP)          ; the text
+ctk_c:
+    ld a,(hl)               ; keyword char
+    ex de,hl                ; HL = text, DE = keyword chars
     cp (hl)
-    jr nz,ctk_miss
-    inc de
+    ex de,hl
+    jr nz,ctk_sk
     inc hl
-    djnz ctk_cmp
-    ld (TMPCUR),hl           ; past the keyword
-    ld de,(STEPTMP)
-    inc de                   ; token byte
-    ld a,(de)
+    inc de
+    djnz ctk_c
+    ld (TMPCUR),de           ; past the keyword
+    ld a,(FPRN+4)
+    add a,$80                ; token byte
     cp $8e                   ; REM: the tail is stored verbatim (the
     jr z,ctk_rem             ; oracle tokenizer stops at REM) [C 2026-11-30]
     call twr
@@ -4196,15 +4213,28 @@ ctk_rem1:
     inc hl
     ld (TMPCUR),hl
     jp ctk_rem1
-ctk_miss:
-    ld de,(STEPTMP)
-    ld a,(de)                 ; length
-    add a,$02
-    add a,e
+ctk_sk:
+    ld a,(FPRN+4)
     ld e,a
-    jr nc,ctk_ent
-    inc d
-    jr ctk_ent
+    ld d,$00
+    ld hl,RLEN
+    add hl,de
+    ld a,(hl)               ; len(idx)
+    ld e,a
+    ld d,$00                ; DE = len
+    ld hl,(STEPTMP)
+    add hl,de
+    ld (STEPTMP),hl         ; offset += len(idx)
+    ld a,(FPRN+4)
+    inc a
+    ld (FPRN+4),a
+    jp ctk_e
+ctk_np:
+    ld a,(FPRN+7)
+    dec a
+    jr z,ctk_lit             ; no keyword: literal character
+    ld (FPRN+7),a
+    jp ctk_p
 ctk_lit:
     ld hl,(TMPCUR)
     ld a,(hl)
@@ -4220,6 +4250,9 @@ ctk_lt:
     jr z,ctk_le
     cp '>'
     jr z,ctk_ne
+    ld (TMPCUR),hl           ; past the '<': without this store the
+                             ; loop re-tokenized the same '<' forever
+                             ; (bare '<' hung CSAVE).  [C 2026-12-01]
     ld a,$b1                 ; <
     call twr
     jp ctk_loop
@@ -4288,118 +4321,166 @@ ctk_qend:
     jp ctk_loop
 
 ; ---------------------------------------------------------------------------
-; tokenizer/detokenizer tables (token bytes pinned empirically, 10A-1)
-; forward entry: [len][token][chars], longest match first
+; keyword tables [10C-4c]: 75 entries, token = $80 + index into RLEN;
+; the keywords concatenate in token order in RSTR (the old
+; [len][token][chars] RTAB was 413 bytes, this is 337; KTAB is gone).
+; The detokenizer indexes directly; the CSAVE tokenizer scans these
+; longest-first, so the whole 75-keyword Mattel set tokenizes
+; (total parity with synth/tokens.py).
 ; ---------------------------------------------------------------------------
-KTAB:
-    db 5,$9b,"CSAVE"
-    db 5,$9a,"CLOAD"
-    db 5,$95,"PRINT"
-    db 4,$88,"GOTO"
-    db 4,$97,"LIST"
-    db 4,$82,"NEXT"
-    db 4,$a7,"STEP"
-    db 4,$a5,"THEN"
-    db 3,$81,"FOR"
-    db 3,$87,"LET"
-    db 3,$9f,"NEW"
-    db 3,$89,"RUN"
-    db 3,$b2,"SGN"           ; [10C-4b] parity with tokens.py
-    db 3,$b3,"INT"
-    db 3,$b4,"ABS"
-    db 3,$b9,"SQR"
-    db 3,$ba,"RND"
-    db 3,$ad,"AND"
-    db 2,$ae,"OR"
-    db 3,$a6,"NOT"
-    db 2,$8a,"IF"
-    db 2,$a1,"TO"
-    db 1,$a8,'+'
-    db 1,$a9,'-'
-    db 1,$aa,'*'
-    db 1,$ab,'/'
-    db 1,$ac,'^'
-
-; reverse table: [len][token][keyword chars], full 75-entry
-; Mattel set so an oracle file LISTs faithfully (10A-1 pins)
-RTAB:
-    db 3,$80,'E','N','D'
-    db 3,$81,'F','O','R'
-    db 4,$82,'N','E','X','T'
-    db 4,$83,'D','A','T','A'
-    db 5,$84,'I','N','P','U','T'
-    db 3,$85,'D','I','M'
-    db 4,$86,'R','E','A','D'
-    db 3,$87,'L','E','T'
-    db 4,$88,'G','O','T','O'
-    db 3,$89,'R','U','N'
-    db 2,$8a,'I','F'
-    db 7,$8b,'R','E','S','T','O','R','E'
-    db 5,$8c,'G','O','S','U','B'
-    db 6,$8d,'R','E','T','U','R','N'
-    db 3,$8e,'R','E','M'
-    db 4,$8f,'S','T','O','P'
-    db 2,$90,'O','N'
-    db 6,$91,'L','P','R','I','N','T'
-    db 4,$92,'C','O','P','Y'
-    db 3,$93,'D','E','F'
-    db 4,$94,'P','O','K','E'
-    db 5,$95,'P','R','I','N','T'
-    db 4,$96,'C','O','N','T'
-    db 4,$97,'L','I','S','T'
-    db 5,$98,'L','L','I','S','T'
-    db 5,$99,'C','L','E','A','R'
-    db 5,$9a,'C','L','O','A','D'
-    db 5,$9b,'C','S','A','V','E'
-    db 4,$9c,'P','S','E','T'
-    db 6,$9d,'P','R','E','S','E','T'
-    db 5,$9e,'S','O','U','N','D'
-    db 3,$9f,'N','E','W'
-    db 4,$a0,'T','A','B','('
-    db 2,$a1,'T','O'
-    db 2,$a2,'F','N'
-    db 4,$a3,'S','P','C','('
-    db 6,$a4,'I','N','K','E','Y','$'
-    db 4,$a5,'T','H','E','N'
-    db 3,$a6,'N','O','T'
-    db 4,$a7,'S','T','E','P'
-    db 1,$a8,'+'
-    db 1,$a9,'-'
-    db 1,$aa,'*'
-    db 1,$ab,'/'
-    db 1,$ac,'^'
-    db 3,$ad,'A','N','D'
-    db 2,$ae,'O','R'
-    db 1,$af,'>'
-    db 1,$b0,'='
-    db 1,$b1,'<'
-    db 3,$b2,'S','G','N'
-    db 3,$b3,'I','N','T'
-    db 3,$b4,'A','B','S'
-    db 3,$b5,'U','S','R'
-    db 3,$b6,'F','R','E'
-    db 4,$b7,'L','P','O','S'
-    db 3,$b8,'P','O','S'
-    db 3,$b9,'S','Q','R'
-    db 3,$ba,'R','N','D'
-    db 3,$bb,'L','O','G'
-    db 3,$bc,'E','X','P'
-    db 3,$bd,'C','O','S'
-    db 3,$be,'S','I','N'
-    db 3,$bf,'T','A','N'
-    db 3,$c0,'A','T','N'
-    db 4,$c1,'P','E','E','K'
-    db 3,$c2,'L','E','N'
-    db 4,$c3,'S','T','R','$'
-    db 3,$c4,'V','A','L'
-    db 3,$c5,'A','S','C'
-    db 4,$c6,'C','H','R','$'
-    db 5,$c7,'L','E','F','T','$'
-    db 6,$c8,'R','I','G','H','T','$'
-    db 4,$c9,'M','I','D','$'
-    db 5,$ca,'P','O','I','N','T'
-    db 0
-
+RLEN:
+    db 3, 3, 4, 4, 5, 3, 4, 3, 4, 3, 2, 7, 5, 6, 3, 4, 2, 6, 4, 3, 4, 5, 4, 4, 5, 5, 5, 5, 4, 6, 5, 3, 4, 2, 2, 4, 6, 4, 3, 4, 1, 1, 1, 1, 1, 3, 2, 1, 1, 1, 3, 3, 3, 3, 3, 4, 3, 3, 3, 3, 3, 3, 3, 3, 3, 4, 3, 4, 3, 3, 4, 5, 6, 4, 5
+RSTR:
+kws_end:
+    db "END"
+kws_for:
+    db "FOR"
+kws_next:
+    db "NEXT"
+kws_data:
+    db "DATA"
+kws_input:
+    db "INPUT"
+kws_dim:
+    db "DIM"
+kws_read:
+    db "READ"
+kws_let:
+    db "LET"
+kws_goto:
+    db "GOTO"
+kws_run:
+    db "RUN"
+kws_if:
+    db "IF"
+kws_restore:
+    db "RESTORE"
+kws_gosub:
+    db "GOSUB"
+kws_return:
+    db "RETURN"
+kws_rem:
+    db "REM"
+kws_stop:
+    db "STOP"
+kws_on:
+    db "ON"
+kws_lprint:
+    db "LPRINT"
+kws_copy:
+    db "COPY"
+kws_def:
+    db "DEF"
+kws_poke:
+    db "POKE"
+kws_print:
+    db "PRINT"
+kws_cont:
+    db "CONT"
+kws_list:
+    db "LIST"
+kws_llist:
+    db "LLIST"
+kws_clear:
+    db "CLEAR"
+kws_cload:
+    db "CLOAD"
+kws_csave:
+    db "CSAVE"
+kws_pset:
+    db "PSET"
+kws_preset:
+    db "PRESET"
+kws_sound:
+    db "SOUND"
+kws_new:
+    db "NEW"
+kws_tab_p:
+    db "TAB("
+kws_to:
+    db "TO"
+kws_fn:
+    db "FN"
+kws_spc_p:
+    db "SPC("
+kws_inkey_d:
+    db "INKEY$"
+kws_then:
+    db "THEN"
+kws_not:
+    db "NOT"
+kws_step:
+    db "STEP"
+kws_plus:
+    db "+"
+kws_minus:
+    db "-"
+kws_star:
+    db "*"
+kws_slash:
+    db "/"
+kws_caret:
+    db "^"
+kws_and:
+    db "AND"
+kws_or:
+    db "OR"
+kws_gt:
+    db ">"
+kws_eq:
+    db "="
+kws_lt:
+    db "<"
+kws_sgn:
+    db "SGN"
+kws_int:
+    db "INT"
+kws_abs:
+    db "ABS"
+kws_usr:
+    db "USR"
+kws_fre:
+    db "FRE"
+kws_lpos:
+    db "LPOS"
+kws_pos:
+    db "POS"
+kws_sqr:
+    db "SQR"
+kws_rnd:
+    db "RND"
+kws_log:
+    db "LOG"
+kws_exp:
+    db "EXP"
+kws_cos:
+    db "COS"
+kws_sin:
+    db "SIN"
+kws_tan:
+    db "TAN"
+kws_atn:
+    db "ATN"
+kws_peek:
+    db "PEEK"
+kws_len:
+    db "LEN"
+kws_str_d:
+    db "STR$"
+kws_val:
+    db "VAL"
+kws_asc:
+    db "ASC"
+kws_chr_d:
+    db "CHR$"
+kws_left_d:
+    db "LEFT$"
+kws_right_d:
+    db "RIGHT$"
+kws_mid_d:
+    db "MID$"
+kws_point:
+    db "POINT"
 
 ; CLOAD body: TAPENM set
 x_cload:
@@ -4550,34 +4631,45 @@ cl_dtoken:
     ld a,(hl)
     cp $8e                   ; REM: keyword then verbatim tail
     jr z,cl_drem
-    ld (VARID),a
-    ld hl,RTAB
-    ld (TMPCUR),hl
-cl_tent:
-    ld hl,(TMPCUR)
-    ld a,(hl)
-    or a
-    jp z,b_err               ; token not in the table: cannot LIST it
-    inc hl
-    ld e,(hl)                ; entry token
+    sub $80
+    jp c,b_err               ; below $80: not a token byte
+    cp $4b                   ; 75 entries
+    jp nc,b_err              ; token not in the table: cannot LIST it
+    ld (VARID),a             ; entry index [10C-4c]
+    push bc                  ; B is cl_dloop's in-quote flag: keep it
+    ld b,$00                 ; i
+    ld hl,$0000              ; offset into RSTR
+cl_dw:
     ld a,(VARID)
-    cp e
-    jr z,cl_tmatch
-    ld de,(TMPCUR)
-    ld a,(de)                ; length
+    cp b
+    jr z,cl_dgot
+    push hl
+    ld a,b
+    ld e,a
+    ld d,$00
+    ld hl,RLEN
+    add hl,de
+    ld a,(hl)                ; len(i)
+    ld e,a
+    ld d,$00
+    pop hl
+    add hl,de                ; offset += len(i)
+    inc b
+    jr cl_dw
+cl_dgot:
+    ld de,RSTR
+    add hl,de                ; HL = keyword chars
+    ld (TMPCUR),hl
+    ld a,(VARID)
+    ld e,a
+    ld d,$00
+    ld hl,RLEN
+    add hl,de
+    ld a,(hl)                ; len(idx)
     ld l,a
     ld h,$00
-    add hl,de               ; HL = entry + len
-    inc hl
-    inc hl                   ; HL = next entry (entry + len + 2)
-    ld (TMPCUR),hl
-    jp cl_tent
-cl_tmatch:
-    ld de,(TMPCUR)
-    ld a,(de)                ; length
-    ld l,a                   ; counter in L: D is DE's high byte, and
-    inc de                   ; `ld d,a' would destroy the pointer
-    inc de                   ; keyword chars
+    ld de,(TMPCUR)           ; keyword chars
+    pop bc                   ; quote flag back for cl_dloop
 cl_tm1:
     ld a,(de)
     push de
@@ -4759,15 +4851,41 @@ chkch:                       ; A = expected char; Z and advance on match
     ld (CURPTR),hl
     ret
 
+; kw [10C-4c]: HL = keyword chars, B = length; Z = matched (cursor
+; advanced past it), NZ = not matched and the cursor untouched.  The
+; keyword text lives in the packed RSTR table (labeled substrings),
+; so no separate keyword strings exist.  Self-contained: the compare
+; position lives in DE, no TMPCUR save at the call sites.
+kw:
+    push hl
+    ld de,(CURPTR)
+kw_l:
+    ld a,(hl)
+    ex de,hl                ; HL = text, DE = keyword
+    cp (hl)                 ; keyword char in A vs the text char
+    ex de,hl                ; back: HL = keyword, DE = text
+    jr nz,kw_no
+    inc hl
+    inc de
+    djnz kw_l
+    ld (CURPTR),de
+    pop hl
+    xor a
+    ret
+kw_no:
+    pop hl
+    ld a,$01
+    or a
+    ret
+
 clr_vars:
     ld hl,(PTOP)            ; the var table is PTOP..PTOP+VARSZ [10C-4a]
     ld (hl),$00
-    inc hl
-    ld de,(PTOP)
-    inc de
-    ld bc,VARSZ-1
-    ldir
-    ret
+    ld de,(PTOP)            ; ldir propagates the zero forward: HL must
+    inc de                  ; stay at the start byte, DE = start+1.  An
+    ld bc,VARSZ-1           ; extra `inc hl' here made HL=DE and LDIR
+    ldir                    ; copied every byte onto itself, so the
+    ret                     ; table was never cleared.  [C 2026-11-30]
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
     xor a
@@ -4801,3 +4919,7 @@ b_ommsg:
     db "?OM",$0d,$0a,$00
 b_found:
     db "FOUND: ",$00
+b_breakmsg:
+    db "BREAK IN ",$00
+b_byestr:
+    db "BYE"

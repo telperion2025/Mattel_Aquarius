@@ -39,3 +39,8 @@ a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2
 # and the AND/OR/NOT boolean layers; monitor untouched, so only
 # synth16.u2 is re-pinned
 9ddb1b89a0c69a65f68290b9aa1d2c71  decoded/roms/synth16.u2
+# [C 2026-12-01] Stage 10C-4c: the bank gained GOSUB/RETURN, END/STOP,
+# CLEAR, POKE/PEEK plus the RLEN/RSTR compaction pass (csv_tok bare-'<'
+# fix, clr_vars ldir fix, direct-RETURN run-loop resume); monitor
+# untouched, so only synth16.u2 is re-pinned
+8a7b2c78da94caf4b05a8f4220bfb693  decoded/roms/synth16.u2

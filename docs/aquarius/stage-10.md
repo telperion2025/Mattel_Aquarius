@@ -376,6 +376,114 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4c findings [C 2026-12-01]
+
+Implemented to the design below (work started 2026-11-30).  All 17
+tests in tests/test_stage10c4c.py green; the 10C-1/2/3/4/4b suites,
+stage10_product, stage10_tokens, stage10_tapes and the stage 9
+modules still pass (regressions run per module, the suite no longer
+fits one 300 s batch).  Bank: 8097 of 8192 bytes used, 95 free after
+the compaction net of the new statements.  synth16 sha256
+5630882ef834e27c42b4afc744f5febb48d7305b5c81a2635543cc783cb42f17;
+the monitor half is untouched (synth.u2 3a7124ec...).  Bugs and
+lessons, all [C 2026-11-30/12-01] unless noted:
+
+- **clr_vars never cleared (latent since 10C-4a).**  A stray
+  `inc hl` between `ld (hl),$00` and `ld de,(PTOP)` made HL equal DE,
+  so LDIR copied every table byte onto itself instead of propagating
+  the leading zero forward.  NEW and CLEAR therefore never reset the
+  variable table; no earlier test covered NEW-then-PRINT, so it
+  shipped through three green stages.  The new CLEAR test caught it.
+  Fixed by keeping HL at the start byte (DE = start+1, count
+  VARSZ-1).  Diagnosis path worth keeping: the RAM dump showed the
+  table intact while clr_vars disassembled "correctly"; the step
+  trace of a direct call (stub at $3800 = call/halt, SP seeded,
+  m.cpu.pc) exposed HL=DE on the first LDIR iteration.
+- **Duplicate x_cscl shadowed the new kw matcher.**  A splice
+  recovered during an environment wipe left both the old chkch-style
+  x_cscl and the new kw-based one in the source; the assembler takes
+  the LAST definition of a duplicate label, so CLEAR matched the old
+  block and fell to ?SYNTAX.  Removed.  The assembler accepting
+  duplicate labels silently is a hazard; a duplicate-label error is
+  [TBD] with the assembler tier.
+- **Direct RETURN did not resume the run loop.**  x_return_body
+  restored the frame and jumped es_top, which correctly finishes the
+  caller line, but in direct mode the return lands in el_stmt, which
+  saw GTARG=0 and went back to the prompt: a leftover GOSUB frame
+  (GOTO unwinds nothing) resumed only one line and stopped.  Split a
+  rl_tail label out of run_loop (the post-exec_stmt tail) and taught
+  el_stmt: no pending GOTO but CURLINE != 0 -> continue at rl_tail.
+  +7 bytes.  Matches MS behaviour: direct RETURN resumes and runs.
+- **csv_tok hung on a bare `<`.**  ctk_lt's plain-'<' path stored
+  the token but never wrote the advanced cursor back to TMPCUR, so
+  ctk_loop re-tokenized the same '<' forever; any body containing a
+  bare `<` hung CSAVE (the pair paths and ctk_gt were correct, and
+  10C-3's relop tests only used pairs).  Found by the full-token-set
+  parity test; +3 bytes (`ld (TMPCUR),hl`).
+- **f_num literal bound.**  The first compaction bound ($82) fired on
+  2.0: in MBF a value in [2^k, 2^(k+1)) has exponent $81+k, so the
+  bound must be counted from 1.0 = $81.  Final bound exp >= $A1
+  (2^30): larger literals stay ?SYNTAX but the 10C-4a pin
+  "PRINT 100000000" -> "1E+08" survives its rounded mantissa.
+- **The full-token-set parity test needs tape time.**  A full-set
+  program runs to ~450 tape bytes and the ROM writer needs ~5 frames
+  per byte, so the CSAVE recording window is m.run(3500); a shorter
+  window truncates the block mid-program and looks like a tokenizer
+  mismatch.
+- Environment wipes twice destroyed /home/user/s10 mid-stage (and
+  once ate the not-yet-pushed test file).  Recovery: .wip backups of
+  basic.asm plus the codeload tarball; keep .wip copies of any new
+  test file until it is pushed.
+
+## 10C-4c design decisions [S 2026-11-30, spec before code]
+
+GOSUB/RETURN, END, STOP, CLEAR, POKE/PEEK per the committed 10C-4
+ladder (CONT stays [TBD]).  The bank was byte-full (8 free), so the
+stage ships with a compaction pass; everything below is specced
+before code, ours unless noted.
+
+**Compaction (format-invisible).**  The old KTAB+RTAB keyword tables
+(413 + 133 bytes) become RLEN (75 length bytes, token = $80+index)
+plus RSTR (262 bytes of concatenated keyword text as labelled
+substrings kws_end, kws_for, ..., operators kws_plus..kws_le).
+Statement/function matchers use a new helper kw: HL = keyword chars
+in RSTR, B = length; Z = matched and the cursor advanced, NZ = the
+cursor untouched (compare position in DE; the assembler lacks
+`cp (de)`, hence an ex de,hl trick).  csv_tok (the CSAVE tokenizer)
+runs seven passes by keyword length over RLEN/RSTR, longest match
+first, entry index in FPRN+4, pass length in FPRN+7, running RSTR
+offset in STEPTMP (all idle scratch during tokenization).  The
+detokenizer cl_dtoken indexes RLEN/RSTR directly (push/pop bc
+protects cl_dloop's in-quote flag).  f_num is a digit loop
+(FACC = FACC*10 + digit, fmul/fadd per digit) with digit flags in
+FPRN+4..6 and the $A1 exponent bound above.
+
+**GOSUB/RETURN.**  GOSUB pushes a 16-byte frame on the shared
+control stack, same FRAMESZ as FOR: [$FF tag][pad][line w][cursor
+w]; CSPTR+FRAMESZ must stay below CSLIMIT, else ?OM (6 frames fit
+above CBASE).  RETURN: empty stack or a non-$FF top frame ->
+?SYNTAX; else pop, restore line + cursor, resume the caller line at
+es_top (direct-mode frames carry line 0 and finish the direct line;
+program frames continue via the run loop).  A NAMED NEXT scans past
+intervening GOSUB frames ($FF tag never matches a letter var) and
+pops them when it finds its FOR frame, then restarts after the FOR
+header; GOTO/END/STOP unwind nothing.
+
+**END/STOP.**  Both zero CURLINE and GTARG; the run loop checks
+CURLINE after exec_stmt and stops.  STOP first prints "BREAK IN "
+plus the line number (prnum, no leading space; direct mode prints
+BREAK IN 0); the rest of the line is discarded either way.
+
+**CLEAR.**  clr_vars only: program text and the control stack are
+untouched (unlike NEW).
+
+**POKE/PEEK.**  POKE addr,val: two full eval_or expressions; addr
+via ft16u (0..65535, ?SYNTAX outside or negative), value via ft16
+with H=0 required (strict 0..255, ours); the store is a plain
+`ld (hl),a` (ROM writes are bus no-ops).  PEEK(a): paren expression
+through ft16u, single byte read back, ROM addresses read the
+language bank fine.
+
 ## 10C-4b findings [C 2026-11-30]
 
 Implemented to the design above; all 20 tests in
