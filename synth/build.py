@@ -25,7 +25,13 @@ from .chargen import build_chargen
 # calls into the monitor by pinned address.  These are the only
 # monitor symbols the bank may use; every monitor addition must be
 # tail-appended or the pins below catch the drift.
-CONTRACT_LABELS = ("putc", "prstr", "newline", "getkey")
+CONTRACT_LABELS = ("putc", "prstr", "newline", "getkey",
+                   # [C 2026-11-30, Stage 10C-3] tape codec: the bank
+                   # calls the monitor's own byte-level routines so the
+                   # cassette timings cannot drift between banks.  Not
+                   # address-pinned: the monitor grows by tail-appending,
+                   # so these float; only their existence is validated.
+                   "wbyte", "rbyte", "wr_sync", "hunt_sync")
 CONTRACT_PINS = {"putc": 0x028b, "prstr": 0x0316, "newline": 0x0306}
 INJECT_MARKER = ("; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected "
                  "above this line by")
