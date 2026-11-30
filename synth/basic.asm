@@ -9,6 +9,14 @@
 ;   CALL A000
 ; from the Stage 9 monitor; the bank prints its banner and prompts
 ; "]" until BYE returns to the monitor prompt.
+; Stage 10C-3: CSAVE/CLOAD in the Mattel token format (in-bank token
+; tables; the codec itself is the monitor's WBYTE/RBYTE/WR_SYNC/
+; HUNT_SYNC via build-injected EQUs), and the distinct ?OM error for
+; store and control-stack overflow.  The program store stays ASCII:
+; bodies are tokenized on CSAVE, detokenized on CLOAD, so Mattel
+; files round trip through the oracle.  Scratch reuse during tape
+; commands: TMPCUR/LIMTMP/STEPTMP are the tokenizer's, VARID holds
+; the current tape token and the zero-run counter across inserts.
 ;
 ; Grammar (all arithmetic 16-bit signed integers, literals 0..32767;
 ; / truncates toward zero; * wraps mod 2^16 -- float support is the
@@ -17,6 +25,7 @@
 ;   statement:= PRINT items | [LET] var '=' expr | BYE | NEW | LIST
 ;             | RUN | GOTO number | IF rel THEN (number|statements)
 ;             | FOR var '=' expr TO expr [STEP expr] | NEXT [var]
+;             | CSAVE '"'name'"' | CLOAD '"'name'"'
 ;   items    := item [(';'|',') item]* [separator]
 ;   item     := '"' (non-quote)* '"' | expr
 ;   expr     := term (('+'|'-') term)*
@@ -85,6 +94,10 @@ CSLIMIT EQU $3B00
 PROG    EQU $3B00
 PROGEND EQU $3FE0
 FRAMESZ EQU $10
+; TAPENM: 6-byte tape file name, $00-padded.  Aliases the monitor's
+; TAPENAME at $38C0 (base RAM below the program store): the monitor
+; is dormant while the bank runs.  [S 2026-11-30]
+TAPENM  EQU $38C0
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
 
@@ -259,6 +272,8 @@ es_top:
     jp z,x_if
     cp 'F'
     jp z,x_for
+    cp 'C'
+    jp z,x_cscl
     jp x_assign
 es_colon:
     inc hl
@@ -720,7 +735,7 @@ xf_frame:
     ld de,CSLIMIT
     or a
     sbc hl,de
-    jp nc,b_err             ; control stack full [TBD ?OM]
+    jp nc,b_om              ; control stack full: ?OM [C 2026-11-30]
     ld hl,(CSPTR)
     ld a,(VARID)
     ld (hl),a
@@ -1504,6 +1519,8 @@ sl_len:
     jp sl_len
 sl_len_done:
     push de                  ; body length
+sl_ins:                     ; entry (CLOAD): TMPFR = line number, stack
+                            ; holds the body length, CURPTR = body start
     call sl_delnum           ; replace = delete + insert
     ; find the insertion point: the first record with number greater
     ; than TMPFR, or the end of the list
@@ -1566,7 +1583,7 @@ sl_at:
     jr c,sl_room
     jr z,sl_room
     pop bc
-    jp b_err                 ; program store full [TBD ?OM]
+    jp b_om                 ; program store full: ?OM [C 2026-11-30]
 sl_room:
     ; shift [WRPTR, PTOP) up by NEED; LDDR: HL = src end, DE = dst end
     ld hl,(PTOP)
@@ -1657,6 +1674,785 @@ sld2_noshift:
     ret
 
 ; ---------------------------------------------------------------------------
+; CSAVE / CLOAD: token-format tape, Stage 10C-3.
+; CSAVE "NAME" writes [sync][name x6 $00-padded][sync] then per record
+; [link w][line# w][tokenized body][$00], links = true next-record
+; addresses (last = PTOP, the oracle shape), then 10 x $00.  CLOAD
+; "NAME" hunts the name, skips mismatches to their 10-zero gap, and
+; inserts each detokenized record through the normal store path (a
+; load MERGES over the resident program).  The end rule counts
+; consecutive $00 (10 = gap); mid-stream runs are at most 2 (a body
+; terminator next to a $00 link low byte).  Byte I/O goes through the
+; monitor's WBYTE/RBYTE/WR_SYNC/HUNT_SYNC (build-injected EQUs), so
+; the codec timings cannot drift between banks.  [S/C 2026-11-30]
+; ---------------------------------------------------------------------------
+; C: CSAVE / CLOAD
+; 'C'; CSAVE spells S-A-V-E, CLOAD spells L-O-A-D, and the whole
+; keyword must be consumed so rdqname sees the quoted name.
+x_cscl:
+    call savecur
+    ld a,'C'
+    call chkch
+    jp nz,x_as
+    call savecur              ; cursor just past 'C'
+    ld a,'S'
+    call chkch
+    jp nz,cscl_load
+    ld a,'A'
+    call chkch
+    jp nz,cscl_load
+    ld a,'V'
+    call chkch
+    jp nz,cscl_load
+    ld a,'E'
+    call chkch
+    jp nz,cscl_load
+    jp x_csave
+cscl_load:
+    call restcur               ; back to just past 'C'
+    ld a,'L'
+    call chkch
+    jp nz,x_as
+    ld a,'O'
+    call chkch
+    jp nz,x_as
+    ld a,'A'
+    call chkch
+    jp nz,x_as
+    ld a,'D'
+    call chkch
+    jp nz,x_as
+    jp x_cload
+
+; rdqname: parse "NAME" (1-6 chars) into TAPENM, $00-padded.
+; DE walks TAPENM; CURPTR walks the line: the name pointer must not
+; share a register with the cursor reload (10C-3 finding).
+rdqname:
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp '"'
+    jp nz,b_err
+    inc hl
+    ld (CURPTR),hl
+    ld de,TAPENM
+    ld b,$06
+rqn_fill:
+    xor a
+    ld (de),a
+    inc de
+    djnz rqn_fill
+    ld de,TAPENM
+    ld b,$06
+rqn_loop:
+    ld hl,(CURPTR)
+    ld a,(hl)
+    or a
+    jp z,b_err              ; line ended before the closing quote
+    cp '"'
+    jr z,rqn_close
+    ld (de),a
+    inc de
+    inc hl
+    ld (CURPTR),hl
+    djnz rqn_loop
+    ld hl,(CURPTR)          ; six chars used: the next one must close
+    ld a,(hl)
+    cp '"'
+    jp nz,b_err
+rqn_close:
+    ld a,(TAPENM)
+    or a
+    jp z,b_err              ; empty name
+    ld hl,(CURPTR)
+    inc hl
+    ld (CURPTR),hl
+    ret
+
+; CSAVE body: TAPENM set, wbyte preserves BC
+x_csave:
+    call rdqname
+    call wr_sync
+    ld hl,TAPENM
+    ld b,$06
+csn_loop:
+    ld a,(hl)
+    push hl
+    call wbyte
+    pop hl
+    inc hl
+    djnz csn_loop
+    call wr_sync
+    ld hl,PROG
+    ld (CURLINE),hl          ; VCUR: virtual tokenized cursor = PROG
+csv_loop:
+    push hl
+    ld de,(PTOP)
+    or a
+    sbc hl,de
+    pop hl
+    jr z,cs_tail
+    push hl                  ; the record stays on the stack until
+    inc hl                   ; its line fields have been written
+    inc hl
+    inc hl
+    inc hl                   ; body
+    ld a,$01
+    ld (VARID),a             ; count mode
+    push hl                  ; body across the GTARG reset
+    ld hl,$0000
+    ld (GTARG),hl
+    pop hl
+    call csv_tok             ; pass 1: count tokenized bytes into GTARG
+    ld hl,(GTARG)
+    ld de,$0005
+    add hl,de
+    ld b,h
+    ld c,l                   ; BC = reclen (tokenized)
+    xor a
+    ld (VARID),a             ; write mode
+    ; inter-record slack: the reader's per-record work (detokenize +
+    ; store insert, O(store) at worst) runs between this record's
+    ; terminator and the next record's link, and rbyte only tolerates
+    ; a late start if the tape idles through it.  Idling the level is
+    ; transparent to any edge-waiting reader, real ROMs included.
+    ; ~160kT covers a near-full store's LDIR+relink.  [C 2026-11-30]
+    call tpause
+    ; the link must live in the TOKENIZED address space (the store is
+    ; ASCII, so record addresses drift): CURLINE tracks the record's
+    ; virtual tokenized address; link = VCUR + reclen, then VCUR = link.
+    ld hl,(CURLINE)          ; VCUR: virtual address of THIS record
+    add hl,bc                ; link = virtual next-record address
+    ld (CURLINE),hl          ; VCUR = link
+    ld a,l
+    call wbyte              ; link lo
+    ld hl,(CURLINE)
+    ld a,h
+    call wbyte              ; link hi
+    pop hl                   ; the record
+    inc hl
+    inc hl                  ; line number field
+    ld a,(hl)
+    push hl
+    call wbyte
+    pop hl
+    inc hl
+    ld a,(hl)
+    push hl
+    call wbyte
+    pop hl
+    inc hl                  ; body
+    call csv_tok             ; pass 2: tokenized bytes to tape
+    push hl
+    xor a
+    call wbyte              ; body terminator
+    pop hl
+    inc hl                  ; HL = next ASCII record
+    jp csv_loop
+cs_tail:
+    call tpause               ; the reader's last insert is the largest
+    ld b,$0a
+cst1:
+    xor a                     ; wbyte clobbers AF (exits A=$01 after the
+    call wbyte                ; stop bits): re-zero every gap byte [C]
+    djnz cst1
+    ld hl,$0000
+    ld (GTARG),hl             ; csv_tok counted into GTARG; a nonzero
+    jp es_next                ; value would look like a pending GOTO to
+                              ; el_stmt and fire a stray ?SYNTAX [C]
+
+; tpause: idle the tape level ~160kT so an edge-waiting reader can run
+; O(store) work (detokenize + insert + relink) between records and at
+; the end gap without slipping a start bit.  [C 2026-11-30]
+tpause:
+    ld hl,$1800
+tp1:
+    dec hl
+    ld a,h
+    or l
+    jr nz,tp1
+    ret
+
+; twr: tape write dispatch.  VARID = 0 (write mode) -> WBYTE; VARID
+; nonzero (count mode) -> bump GTARG and emit nothing.  This gives the
+; two-pass CSAVE its tokenized record length before any byte is
+; written, so links can live in the tokenized address space.
+twr:
+    push af
+    push hl
+    ld a,(VARID)
+    or a
+    jr nz,twr_count
+    pop hl
+    pop af
+    jp WBYTE
+twr_count:
+    pop hl
+    pop af
+    ld hl,(GTARG)
+    inc hl
+    ld (GTARG),hl
+    ret
+
+; csv_tok: HL = ASCII body (NUL-terminated) -> token bytes to tape.
+; Comparisons are token PAIRS per the oracle table (<= $B1$B0,
+; >= $AF$B0, <> $B1$AF); keywords are longest-match-first from KTAB;
+; quoted strings pass verbatim.  Scratch: TMPCUR = source pointer,
+; LIMTMP = match start, STEPTMP = entry base (CSAVE-only, the FOR
+; scratch is idle here).
+csv_tok:
+    ld (TMPCUR),hl
+ctk_loop:
+    ld hl,(TMPCUR)
+    ld a,(hl)
+    or a
+    ret z                    ; HL = NUL position on return
+    cp '"'
+    jp z,ctk_q
+    cp '<'
+    jp z,ctk_lt
+    cp '>'
+    jp z,ctk_gt
+    cp '='
+    jp z,ctk_eq
+    ld (LIMTMP),hl
+    ld de,KTAB
+ctk_ent:
+    ld a,(de)
+    or a
+    jp z,ctk_lit            ; end of table: literal character
+    ld (STEPTMP),de
+    ld b,a                   ; keyword length
+    inc de
+    inc de                   ; keyword chars
+    ld hl,(LIMTMP)
+ctk_cmp:
+    ld a,(de)
+    cp (hl)
+    jr nz,ctk_miss
+    inc de
+    inc hl
+    djnz ctk_cmp
+    ld (TMPCUR),hl           ; past the keyword
+    ld de,(STEPTMP)
+    inc de                   ; token byte
+    ld a,(de)
+    cp $8e                   ; REM: the tail is stored verbatim (the
+    jr z,ctk_rem             ; oracle tokenizer stops at REM) [C 2026-11-30]
+    call twr
+    jp ctk_loop
+ctk_rem:
+    call twr                 ; the REM token itself
+ctk_rem1:
+    ld hl,(TMPCUR)
+    ld a,(hl)
+    or a
+    ret z
+    call twr
+    ld hl,(TMPCUR)
+    inc hl
+    ld (TMPCUR),hl
+    jp ctk_rem1
+ctk_miss:
+    ld de,(STEPTMP)
+    ld a,(de)                 ; length
+    add a,$02
+    add a,e
+    ld e,a
+    jr nc,ctk_ent
+    inc d
+    jr ctk_ent
+ctk_lit:
+    ld hl,(TMPCUR)
+    ld a,(hl)
+    call twr
+    ld hl,(TMPCUR)
+    inc hl
+    ld (TMPCUR),hl
+    jp ctk_loop
+ctk_lt:
+    inc hl
+    ld a,(hl)
+    cp '='
+    jr z,ctk_le
+    cp '>'
+    jr z,ctk_ne
+    ld a,$b1                 ; <
+    call twr
+    jp ctk_loop
+ctk_le:
+    inc hl
+    ld (TMPCUR),hl
+    ld a,$b1                 ; <= pair
+    call twr
+    ld a,$b0
+    call twr
+    jp ctk_loop
+ctk_ne:
+    inc hl
+    ld (TMPCUR),hl
+    ld a,$b1                 ; <> pair
+    call twr
+    ld a,$af
+    call twr
+    jp ctk_loop
+ctk_gt:
+    inc hl
+    ld a,(hl)
+    cp '='
+    jr nz,ctk_gtonly
+    inc hl
+    ld (TMPCUR),hl
+    ld a,$af                 ; >= pair
+    call twr
+    ld a,$b0
+    call twr
+    jp ctk_loop
+ctk_gtonly:
+    ld (TMPCUR),hl
+    ld a,$af                 ; >
+    call twr
+    jp ctk_loop
+ctk_eq:
+    inc hl
+    ld (TMPCUR),hl
+    ld a,$b0                 ; =
+    call twr
+    jp ctk_loop
+ctk_q:
+    ld a,'\"'
+    call twr               ; the opening quote
+    ld hl,(TMPCUR)
+    inc hl
+    ld (TMPCUR),hl
+ctk_q1:
+    ld a,(hl)
+    or a
+    ret z                    ; unterminated quote: stop at NUL
+    cp '"'
+    jr z,ctk_qend
+    call twr
+    ld hl,(TMPCUR)
+    inc hl
+    ld (TMPCUR),hl
+    jp ctk_q1
+ctk_qend:
+    ld a,'"'
+    call twr               ; the closing quote
+    ld hl,(TMPCUR)
+    inc hl
+    ld (TMPCUR),hl
+    jp ctk_loop
+
+; ---------------------------------------------------------------------------
+; tokenizer/detokenizer tables (token bytes pinned empirically, 10A-1)
+; forward entry: [len][token][chars], longest match first
+; ---------------------------------------------------------------------------
+KTAB:
+    db 5,$9b,"CSAVE"
+    db 5,$9a,"CLOAD"
+    db 5,$95,"PRINT"
+    db 4,$88,"GOTO"
+    db 4,$97,"LIST"
+    db 4,$82,"NEXT"
+    db 4,$a7,"STEP"
+    db 4,$a5,"THEN"
+    db 3,$81,"FOR"
+    db 3,$87,"LET"
+    db 3,$9f,"NEW"
+    db 3,$89,"RUN"
+    db 3,$ad,"AND"
+    db 2,$ae,"OR"
+    db 3,$a6,"NOT"
+    db 2,$8a,"IF"
+    db 2,$a1,"TO"
+    db 1,$a8,'+'
+    db 1,$a9,'-'
+    db 1,$aa,'*'
+    db 1,$ab,'/'
+    db 1,$ac,'^'
+
+; reverse table: [len][token][keyword chars], full 75-entry
+; Mattel set so an oracle file LISTs faithfully (10A-1 pins)
+RTAB:
+    db 3,$80,'E','N','D'
+    db 3,$81,'F','O','R'
+    db 4,$82,'N','E','X','T'
+    db 4,$83,'D','A','T','A'
+    db 5,$84,'I','N','P','U','T'
+    db 3,$85,'D','I','M'
+    db 4,$86,'R','E','A','D'
+    db 3,$87,'L','E','T'
+    db 4,$88,'G','O','T','O'
+    db 3,$89,'R','U','N'
+    db 2,$8a,'I','F'
+    db 7,$8b,'R','E','S','T','O','R','E'
+    db 5,$8c,'G','O','S','U','B'
+    db 6,$8d,'R','E','T','U','R','N'
+    db 3,$8e,'R','E','M'
+    db 4,$8f,'S','T','O','P'
+    db 2,$90,'O','N'
+    db 6,$91,'L','P','R','I','N','T'
+    db 4,$92,'C','O','P','Y'
+    db 3,$93,'D','E','F'
+    db 4,$94,'P','O','K','E'
+    db 5,$95,'P','R','I','N','T'
+    db 4,$96,'C','O','N','T'
+    db 4,$97,'L','I','S','T'
+    db 5,$98,'L','L','I','S','T'
+    db 5,$99,'C','L','E','A','R'
+    db 5,$9a,'C','L','O','A','D'
+    db 5,$9b,'C','S','A','V','E'
+    db 4,$9c,'P','S','E','T'
+    db 6,$9d,'P','R','E','S','E','T'
+    db 5,$9e,'S','O','U','N','D'
+    db 3,$9f,'N','E','W'
+    db 4,$a0,'T','A','B','('
+    db 2,$a1,'T','O'
+    db 2,$a2,'F','N'
+    db 4,$a3,'S','P','C','('
+    db 6,$a4,'I','N','K','E','Y','$'
+    db 4,$a5,'T','H','E','N'
+    db 3,$a6,'N','O','T'
+    db 4,$a7,'S','T','E','P'
+    db 1,$a8,'+'
+    db 1,$a9,'-'
+    db 1,$aa,'*'
+    db 1,$ab,'/'
+    db 1,$ac,'^'
+    db 3,$ad,'A','N','D'
+    db 2,$ae,'O','R'
+    db 1,$af,'>'
+    db 1,$b0,'='
+    db 1,$b1,'<'
+    db 3,$b2,'S','G','N'
+    db 3,$b3,'I','N','T'
+    db 3,$b4,'A','B','S'
+    db 3,$b5,'U','S','R'
+    db 3,$b6,'F','R','E'
+    db 4,$b7,'L','P','O','S'
+    db 3,$b8,'P','O','S'
+    db 3,$b9,'S','Q','R'
+    db 3,$ba,'R','N','D'
+    db 3,$bb,'L','O','G'
+    db 3,$bc,'E','X','P'
+    db 3,$bd,'C','O','S'
+    db 3,$be,'S','I','N'
+    db 3,$bf,'T','A','N'
+    db 3,$c0,'A','T','N'
+    db 4,$c1,'P','E','E','K'
+    db 3,$c2,'L','E','N'
+    db 4,$c3,'S','T','R','$'
+    db 3,$c4,'V','A','L'
+    db 3,$c5,'A','S','C'
+    db 4,$c6,'C','H','R','$'
+    db 5,$c7,'L','E','F','T','$'
+    db 6,$c8,'R','I','G','H','T','$'
+    db 4,$c9,'M','I','D','$'
+    db 5,$ca,'P','O','I','N','T'
+    db 0
+
+
+; CLOAD body: TAPENM set
+x_cload:
+    call rdqname
+    ld hl,(CURPTR)
+    push hl                  ; cl_detok reuses CURPTR as its insert body
+    jp cl_try                ; pointer: restore before es_next [C 2026-11-30]
+cl_try:
+    call hunt_sync
+    ld hl,TAPENM
+    ld b,$06
+cln_loop:
+    push hl
+    push bc
+    call rbyte
+    pop bc
+    pop hl
+    ld a,(hl)
+    or a
+    jr z,cln_pad             ; our padding: accept $00 or $20
+    cp e                     ; e = the tape byte (rbyte contract)
+    jp nz,cl_skip
+    inc hl
+    djnz cln_loop
+    jr cl_matched
+cln_pad:
+    ld a,e
+    or a
+    jr z,cln_padok
+    cp $20
+    jp nz,cl_skip
+cln_padok:
+    inc hl
+    djnz cln_loop
+cl_matched:
+    call hunt_sync           ; second sync between name and data
+    ld c,$00                 ; consecutive-$00 run counter
+cl_rec:
+    call rbyte               ; link lo (ignored)
+    call clc
+    jp z,cl_done
+    call rbyte               ; link hi
+    call clc
+    jp z,cl_done
+    call rbyte               ; line lo
+    call clc
+    jp z,cl_done
+    ld a,e
+    ld (TMPFR),a
+    call rbyte               ; line hi
+    call clc
+    jp z,cl_done
+    ld a,e
+    ld hl,TMPFR
+    inc hl
+    ld (hl),a
+    ; stage the RAW tokenized body above PTOP first: the detokenizer's
+    ; RTAB walk can exceed one tape bit cell, which slips rbyte's start
+    ; bit (observed on tokens late in the table, 2026-11-30).  Staging
+    ; keeps the tape loop down to rbyte + clc + a store; all expansion
+    ; then runs from RAM with the tape paused mid-byte.  [C 2026-11-30]
+    ld hl,(PTOP)
+    ld (GTARG),hl           ; stage cursor (detok cursor afterwards)
+    ld hl,(PTOP)
+    ld de,$003f
+    add hl,de
+    ld (TMPCUR),hl          ; stage limit = PTOP + 63
+cl_stage:
+    call rbyte
+    call clc
+    jp z,cl_done
+    ld a,e
+    or a
+    jr z,cl_stage0          ; zero: terminator or end-gap continuation
+    ld hl,(GTARG)
+    ld (hl),a
+    inc hl
+    ld (GTARG),hl
+    ld de,(TMPCUR)
+    or a
+    sbc hl,de
+    jr c,cl_stage
+    jp b_err                ; raw body over 63 bytes: malformed
+cl_stage0:
+    ld hl,(GTARG)
+    ld (hl),$00              ; terminate the stage: the zero itself is
+    ld a,c                   ; not staged, and stale nonzero bytes from
+    cp $02                   ; earlier detok windows follow the body
+    jr c,cl_detok           ; c==1: first zero after a body = terminator
+    jp cl_rec               ; c>=2: end-gap run.  Nothing was staged, so
+    nop                     ; detoking here would read RAM at PTOP as an
+    nop                     ; empty-body record, and its O(store) insert,
+    nop                     ; with no tape idle to hide behind, would
+    nop                     ; stall the reader mid-gap and shift its bit
+    nop                     ; phase.  Count and keep reading.  [C 2026-11-30]
+cl_detok:
+    ; expand the staged body above PTOP, NOT into LBUF: LBUF is the
+    ; input line the command came from, and detoking over it would
+    ; destroy the text es_next still has to check.  The stage is
+    ; [PTOP, PTOP+$3F]; the ASCII expansion goes to [PTOP+$40,
+    ; PTOP+$7F].  Both sit above PTOP, so sl_ins's LDDR/LIR never
+    ; touches them.  [C 2026-11-30]
+    ld hl,(PTOP)
+    ld de,$0040
+    add hl,de
+    ld (WRPTR),hl
+    ld b,$00                 ; quote flag
+    ld hl,(PTOP)
+    ld (GTARG),hl
+cl_dloop:
+    ld hl,(GTARG)
+    ld a,(hl)
+    or a
+    jp z,cl_bend
+    ld a,b
+    or a
+    jr nz,cl_dascii         ; inside quotes: verbatim
+    ld a,(hl)
+    cp $80
+    jr nc,cl_dtoken
+cl_dascii:
+    ld hl,(GTARG)
+    ld a,(hl)
+    cp '"'
+    jr nz,cl_dstq
+    ld a,b
+    xor $01
+    ld b,a
+cl_dstq:
+    ld a,(hl)
+    call cl_sto
+    jp cl_dadv
+cl_dtoken:
+    ld hl,(GTARG)
+    ld a,(hl)
+    cp $8e                   ; REM: keyword then verbatim tail
+    jr z,cl_drem
+    ld (VARID),a
+    ld hl,RTAB
+    ld (TMPCUR),hl
+cl_tent:
+    ld hl,(TMPCUR)
+    ld a,(hl)
+    or a
+    jp z,b_err               ; token not in the table: cannot LIST it
+    inc hl
+    ld e,(hl)                ; entry token
+    ld a,(VARID)
+    cp e
+    jr z,cl_tmatch
+    ld de,(TMPCUR)
+    ld a,(de)                ; length
+    ld l,a
+    ld h,$00
+    add hl,de               ; HL = entry + len
+    inc hl
+    inc hl                   ; HL = next entry (entry + len + 2)
+    ld (TMPCUR),hl
+    jp cl_tent
+cl_tmatch:
+    ld de,(TMPCUR)
+    ld a,(de)                ; length
+    ld l,a                   ; counter in L: D is DE's high byte, and
+    inc de                   ; `ld d,a' would destroy the pointer
+    inc de                   ; keyword chars
+cl_tm1:
+    ld a,(de)
+    push de
+    call cl_sto
+    pop de
+    inc de
+    dec l
+    jr nz,cl_tm1
+    jp cl_dadv
+cl_drem:
+    ld a,'R'
+    call cl_sto
+    ld a,'E'
+    call cl_sto
+    ld a,'M'
+    call cl_sto
+cl_drem1:
+    ld hl,(GTARG)
+    inc hl
+    ld (GTARG),hl
+    ld a,(hl)
+    or a
+    jr z,cl_bend
+    call cl_sto
+    jr cl_drem1
+cl_dadv:
+    ld hl,(GTARG)
+    inc hl
+    ld (GTARG),hl
+    jp cl_dloop
+cl_bend:
+    ld a,c                   ; keep the zero-run counter across insert
+    ld (VARID),a
+    ld hl,(WRPTR)
+    ld (hl),$00
+    ld de,(PTOP)
+    ld a,e
+    add a,$40
+    ld e,a
+    jr nc,cb1
+    inc d
+cb1:
+    or a
+    sbc hl,de                ; HL = body length
+    ld b,h
+    ld c,l
+    ld hl,(PTOP)
+    ld de,$0040
+    add hl,de
+    ld (CURPTR),hl           ; body start = PTOP+$40
+    ; enter sl_ins with store_line's fall-through stack layout: the
+    ; body length on top, the continuation underneath (a plain `call'
+    ; would wedge the return address between the two and misalign
+    ; every pop inside sl_ins).  [C 2026-11-30]
+    ld hl,cl_ret
+    push hl                  ; continuation UNDER the body length
+    push bc                  ; body length on top (sl_ins contract)
+    jp sl_ins
+cl_ret:
+    ld a,(VARID)
+    ld c,a
+    jp cl_rec
+cl_done:
+    ld hl,b_found
+    call PRSTR
+    ld hl,TAPENM
+    ld b,$06
+cl_show:
+    ld a,(hl)
+    or a
+    jr z,cl_shown
+    push hl
+    push bc
+    call PUTC
+    pop bc
+    pop hl
+    inc hl
+    djnz cl_show
+cl_shown:
+    call NEWLINE
+    pop hl                   ; the input cursor saved at x_cload entry
+    ld (CURPTR),hl
+    ld hl,$0000
+    ld (GTARG),hl             ; cl_detok used GTARG as its cursor; clear
+    jp es_next               ; it or el_stmt treats it as a pending GOTO
+cl_skip:
+    ld c,$00                 ; skip to this file's gap, hunt the next
+cl_sk1:
+    call rbyte
+    call clc
+    jp z,cl_try
+    jr cl_sk1
+
+; clc: A = stream byte, C = run counter; Z set when the run hits 10
+clc:
+    or a
+    jr z,clc_zero
+    ld c,$00                 ; nonzero: reset the run, flags stay NZ
+    ret
+clc_zero:
+    inc c
+    ld a,$0a
+    cp c
+    ret                      ; Z iff the run reached 10
+
+; cl_sto: store A at (WRPTR), advance; ?OM past the detok window
+cl_sto:
+    push hl
+    push de
+    push bc
+    ld hl,(WRPTR)
+    ld (hl),a
+    inc hl
+    ld (WRPTR),hl
+    ld de,(PTOP)
+    ld a,e
+    add a,$7f
+    ld e,a
+    jr nc,cs1
+    inc d
+cs1:
+    or a
+    sbc hl,de
+    jr c,cl_sto_ok
+    jr z,cl_sto_ok
+    pop bc
+    pop de
+    pop hl
+    jp b_om                 ; detok window past PTOP+$7F: store full
+cl_sto_ok:
+    pop bc
+    pop de
+    pop hl
+    ret
+
+; ---------------------------------------------------------------------------
 ; cursor helpers, small utilities, error exit
 ; ---------------------------------------------------------------------------
 skipsp:
@@ -1712,6 +2508,10 @@ clr_vars:
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
     ld hl,b_errmsg
+    jr b_err_p
+b_om:                        ; ?OM: store or control-stack overflow
+    ld hl,b_ommsg
+b_err_p:
     call PRSTR
     call NEWLINE
     ld sp,(ERRSP)
@@ -1730,3 +2530,7 @@ b_byemsg:
     db $0d,$0a,$00
 b_errmsg:
     db "?SYNTAX",$0d,$0a,$00
+b_ommsg:
+    db "?OM",$0d,$0a,$00
+b_found:
+    db "FOUND: ",$00
