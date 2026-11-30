@@ -550,11 +550,14 @@ pc_row2:
     ld (CURROW),a
     ret
 pc_scroll:                   ; move rows 1-23 up, clear row 23
-    ld hl,$3010
+    ld hl,$3028              ; row 1 col 0 [C 2026-11-30] was $3010
+                               ; (col 16), which shifted the screen
+                               ; left 16 bytes per scroll; colour copy
+                               ; below had the matching $3410 bug
     ld de,$3000
     ld bc,$0398
     ldir
-    ld hl,$3410
+    ld hl,$3428
     ld de,$3400
     ld bc,$0398
     ldir

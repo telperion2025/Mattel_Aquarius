@@ -56,7 +56,12 @@
 ;   RETSP   $3A06  w  basic entry stack anchor (BYE)
 ;   VARID   $3A08  b  assignment target (letter index * 2)
 ;   TMPCUR  $3A0A  w  keyword-match cursor save (NEED in store_line)
-;   VARS    $3A10    26 * 2 bytes integer variables A..Z
+;   FACC    $3A10    MBF float accumulator [exp][m0][m1][m2|sign]
+;   FOP     $3A14    MBF float second operand
+;   FWRK    $3A18    float work area (16 bytes)
+;   FTMP    $3A28    MBF float scratch
+;   FPRN    $3A2C    prf digit staging + flags (8 bytes)
+;   LOADFL  $3A34    b  store-ceiling mode flag (1 = CLOAD path)
 ;   LBUF    $3A50    64-byte line buffer (NUL-terminated)
 ;   CSPTR   $3A44  w  control stack pointer (init CSBASE)
 ;   PTOP    $3A46  w  program end (first free byte after the records)
@@ -69,9 +74,14 @@
 ; Program store: MS-shaped records, physically sorted by line number
 ;   record := [link w][line# w][ASCII body][$00]
 ; at PROG; links are absolute next-record addresses, $0000 on the last
-; record; PTOP tracks the end.  FOR frames are 16 bytes on the control
-; stack CSBASE (7 deep):
-;   frame  := [varid b][pad b][line w][cursor w][limit w][step w]
+record; PTOP tracks the end.  Vars live in a 26 x 4-byte MBF float
+; table directly above PTOP [C 2026-11-30, 10C-4a]: program text owns
+; PROG..PTOP, vars PTOP..PTOP+VARSZ, cleared on any program-text
+; change (store, replace, delete, CLOAD insert), RUN and NEW.  FOR
+; frames are 16 bytes on the control stack CSBASE (7 deep); the
+; limit and step fields are pointers into the record text,
+; re-evaluated per NEXT as floats (step@ 0 = default step 1):
+;   frame  := [varid b][pad b][line w][cursor w][limit@ w][step@ w]
 ; ---------------------------------------------------------------------------
 
 CURPTR  EQU $3A00
@@ -82,9 +92,15 @@ VARID   EQU $3A08
 TMPCUR  EQU $3A0A
 CURLINE EQU $3A0C
 GTARG   EQU $3A0E
-VARS    EQU $3A10
+FACC    EQU $3A10               ; MBF accumulator [exp][m0][m1][m2|sign]
+FOP     EQU $3A14               ; MBF second operand
+FWRK    EQU $3A18               ; float work: unpack blocks, product, saves
+FTMP    EQU $3A28               ; MBF scratch (prf master value, f_num temps)
+FPRN    EQU $3A2C               ; prf digit staging + flags (8 bytes)
+LOADFL  EQU $3A34               ; 1 while CLOAD inserts (ceiling selection)
 CSPTR   EQU $3A44
 PTOP    EQU $3A46
+VARSZ   EQU $68                 ; 26 x 4-byte float table above PTOP
 LIMTMP  EQU $3A48
 STEPTMP EQU $3A4A
 TMPFR   EQU $3A4C
@@ -106,6 +122,15 @@ PROGEND EQU $3FE0
 ; range to PROGEND: its stack floor is ~$3FDE, and its insert writes
 ; never come within a record window of SP.  [C 2026-11-30]
 LOADTOP EQU $3F00
+; TYPETOP: typed-entry store ceiling.  The var table sits directly
+; above PTOP, so a full store would push vars to PROGEND and into the
+; typed-entry machine-stack floor (~$3FDE, the monitor's SP).  $3F60
+; keeps vars below that floor with ~$7E of stack slack for the
+; deepest eval/PUTC chains.  The CLOAD insert path instead uses
+; LOADTOP via LOADFL (vars are dead during a load: every insert
+; clears the table, and the post-load table top LOADTOP+VARSZ stays
+; below the reader stack floor $3FCE).  [C 2026-11-30, 10C-4a]
+TYPETOP EQU $3F60
 FRAMESZ EQU $10
 ; TAPENM: 6-byte tape file name, $00-padded.  Aliases the monitor's
 ; TAPENAME at $38C0 (base RAM below the program store): the monitor
@@ -471,7 +496,6 @@ x_assign:
     cp 'Z'+1
     jp nc,b_err
     sub 'A'
-    add a,a
     ld (VARID),a
     inc hl
     ld (CURPTR),hl
@@ -482,19 +506,12 @@ x_assign:
     jp nz,b_err
     inc hl
     ld (CURPTR),hl
-    call eval_expr
-    push hl                 ; the value; the store below rebuilds HL
+    call eval_expr          ; FACC = value [10C-4a]
     ld a,(VARID)
-    ld e,a
-    ld d,$00
-    ld hl,VARS
-    add hl,de
-    pop de                  ; DE = value, HL = target
-    ld a,e
-    ld (hl),a
-    inc hl
-    ld a,d
-    ld (hl),a
+    call varptr             ; HL = &var
+    ex de,hl
+    ld hl,FACC
+    call fmov4              ; var = FACC
     jp es_next
 
 ; PRINT items: quoted strings print verbatim, expressions print as
@@ -508,7 +525,7 @@ do_print:
     cp '"'
     jr z,pr_str
     call eval_expr
-    call prnum
+    call prf
     jr pr_sep
 pr_str:
     inc hl
@@ -631,6 +648,7 @@ x_run_body:
 x_goto_body:
     call skipsp
     call f_num
+    call ft16
     ld a,h
     or l
     jp z,b_err               ; line 0 invalid
@@ -645,8 +663,8 @@ x_goto_body:
 ; IF rel THEN (number | statements); false skips the rest of the line
 x_if_body:
     call eval_rel
-    ld a,h
-    or l
+    ld a,(FACC)
+    or a
     jr z,xi_false
     call skipsp
     ld a,'T'
@@ -685,7 +703,6 @@ x_for_body:
     cp 'Z'+1
     jp nc,b_err
     sub 'A'
-    add a,a
     ld (VARID),a
     inc hl
     ld (CURPTR),hl
@@ -696,19 +713,12 @@ x_for_body:
     jp nz,b_err
     inc hl
     ld (CURPTR),hl
-    call eval_expr
-    push hl                 ; start value
+    call eval_expr          ; start -> FACC
     ld a,(VARID)
-    ld e,a
-    ld d,$00
-    ld hl,VARS
-    add hl,de
-    pop de                  ; DE = value, HL = target
-    ld a,e
-    ld (hl),a
-    inc hl
-    ld a,d
-    ld (hl),a
+    call varptr             ; HL = &var
+    ex de,hl
+    ld hl,FACC
+    call fmov4              ; var = start
     call skipsp
     ld a,'T'
     call chkch
@@ -716,8 +726,10 @@ x_for_body:
     ld a,'O'
     call chkch
     jp nz,b_err
-    call eval_expr          ; limit
+    ; limit@ points at the limit expression; evaluate to advance only
+    ld hl,(CURPTR)
     ld (LIMTMP),hl
+    call eval_expr          ; limit (value discarded)
     call skipsp
     ld hl,(CURPTR)
     ld a,(hl)
@@ -735,12 +747,13 @@ x_for_body:
     ld a,'P'
     call chkch
     jp nz,b_err
-    call eval_expr          ; step
-    ld (STEPTMP),hl
+    ld hl,(CURPTR)
+    ld (STEPTMP),hl         ; step@
+    call eval_expr          ; step (value discarded)
     jr xf_frame
 xf_def:
-    ld hl,$0001
-    ld (STEPTMP),hl
+    ld hl,$0000
+    ld (STEPTMP),hl         ; step@ 0 = default step 1
 xf_frame:
     ld hl,(CSPTR)
     ld de,FRAMESZ
@@ -789,7 +802,6 @@ x_next_body:
     cp 'Z'+1
     jr nc,xn_novar
     sub 'A'
-    add a,a
     ld (VARID),a
     inc hl
     ld (CURPTR),hl
@@ -839,16 +851,9 @@ xn_found:
     ld de,FRAMESZ
     add hl,de
     ld (CSPTR),hl           ; pop frames above (this frame stays)
-    ; var += step
-    ld a,(VARID)
-    ld e,a
-    ld d,$00
-    ld hl,VARS
-    add hl,de               ; HL = &var
-    ld c,(hl)
-    inc hl
-    ld b,(hl)
-    push hl                 ; &var.hi
+    ; var += step; the step re-evaluates from the frame's step@
+    ; pointer (0 = default 1); its sign stays in bit 7 of B across
+    ; the fcmp (BIT preserves carry)
     ld hl,(CSPTR)
     ld de,FRAMESZ
     or a
@@ -857,18 +862,38 @@ xn_found:
     add hl,de
     ld e,(hl)
     inc hl
-    ld d,(hl)               ; DE = step
-    ld h,b
-    ld l,c                  ; HL = var
-    add hl,de
-    pop de                  ; DE = &var.hi
-    ld a,h
-    ld (de),a
-    dec de
-    ld a,l
-    ld (de),a
-    ; compare var with the limit; keep the step's sign in bit 7,b
-    push hl                 ; var
+    ld d,(hl)               ; DE = step@
+    ld a,d
+    or e
+    jr z,xn_dstep
+    ld hl,(CURPTR)
+    push hl
+    ld (CURPTR),de
+    call eval_expr          ; FACC = step
+    pop hl
+    ld (CURPTR),hl
+    jr xn_stepgot
+xn_dstep:
+    call fone               ; default step 1.0
+xn_stepgot:
+    ld a,(FACC+3)
+    and $80
+    ld (STEPTMP),a           ; step sign in RAM [C 2026-11-30]: fcmp's
+    ld b,a                   ; fc_both loads B with the left exponent
+                             ; for its compare, so the old B-only sign
+                             ; never survived to the bit 7,b test
+    ld a,(VARID)
+    call varptr             ; HL = &var [C 2026-11-30] fmov4 copies
+    ld de,FOP               ; (HL) -> (DE), so the old ex de,hl +
+    call fmov4              ; ld hl,FOP pair was reversed: it copied
+                            ; FOP INTO the variable, zeroing it
+    call fadd               ; FACC = var + step
+    ld a,(VARID)
+    call varptr
+    ex de,hl
+    ld hl,FACC
+    call fmov4              ; var = FACC
+    ; the limit re-evaluates at the frame's limit@ pointer
     ld hl,(CSPTR)
     ld de,FRAMESZ
     or a
@@ -877,22 +902,22 @@ xn_found:
     add hl,de
     ld e,(hl)
     inc hl
-    ld d,(hl)
-    push de                 ; limit
-    ld hl,(CSPTR)
-    ld de,FRAMESZ
-    or a
-    sbc hl,de
-    ld de,$0008
-    add hl,de
-    ld c,(hl)
-    inc hl
-    ld b,(hl)               ; BC = step
-    pop de                  ; DE = limit
-    pop hl                  ; HL = var
-    call scmp
+    ld d,(hl)               ; DE = limit@
+    ld hl,(CURPTR)
+    push hl
+    ld (CURPTR),de
+    call eval_expr          ; FACC = limit
+    pop hl
+    ld (CURPTR),hl
+    ld a,(VARID)
+    call varptr             ; HL = &var [C 2026-11-30] fmov4 copies
+    ld de,FOP               ; (HL) -> (DE), so the old ex de,hl +
+    call fmov4              ; ld hl,FOP pair was reversed: it copied
+                            ; FOP INTO the variable, zeroing it
+    call fcmp               ; Z: var == limit; C: var < limit
     jr z,xn_cont            ; var == limit: one more pass
-    bit 7,b                 ; keeps C from scmp, clobbers Z
+    ld a,(STEPTMP)           ; step sign [C 2026-11-30]; BIT keeps C
+    bit 7,a
     jr nz,xn_negstep
     ; step >= 0: continue iff var < limit
     jr c,xn_cont
@@ -934,14 +959,14 @@ xn_pop:
     ret
 
 ; ---------------------------------------------------------------------------
-; expression evaluator: recursive descent, values in HL (16-bit
-; signed), the parse cursor in RAM, partial results on the machine
-; stack
+; expression evaluator: recursive descent, values in FACC (MBF,
+; 4 bytes), the parse cursor in RAM, partial results on the machine
+; stack as two words (fpush/fpop/fpopde) [C 2026-11-30, 10C-4a]
 ; ---------------------------------------------------------------------------
 eval_expr:
     call eval_term
 e1_loop:
-    push hl
+    call fpush
     call skipsp
     ld hl,(CURPTR)
     ld a,(hl)
@@ -949,30 +974,27 @@ e1_loop:
     jr z,e1_add
     cp '-'
     jr z,e1_sub
-    pop hl
+    call fpop               ; restore FACC; no operator here
     ret
 e1_add:
     inc hl
     ld (CURPTR),hl
-    call eval_term
-    ex (sp),hl             ; HL = acc, (sp) = term
-    pop de
-    add hl,de
+    call eval_term          ; FACC = right
+    call fpopde             ; FOP = left
+    call fadd               ; FACC = left + right
     jr e1_loop
 e1_sub:
     inc hl
     ld (CURPTR),hl
     call eval_term
-    ex (sp),hl
-    pop de
-    or a
-    sbc hl,de
+    call fpopde
+    call fsub               ; FACC = left - right
     jr e1_loop
 
 eval_term:
     call eval_factor
 t_loop:
-    push hl
+    call fpush
     call skipsp
     ld hl,(CURPTR)
     ld a,(hl)
@@ -980,23 +1002,21 @@ t_loop:
     jr z,t_mul
     cp '/'
     jr z,t_div
-    pop hl
+    call fpop
     ret
 t_mul:
     inc hl
     ld (CURPTR),hl
     call eval_factor
-    ex (sp),hl
-    pop de
-    call smul
+    call fpopde
+    call fmul               ; FACC = left * right
     jr t_loop
 t_div:
     inc hl
     ld (CURPTR),hl
     call eval_factor
-    ex (sp),hl
-    pop de
-    call sdiv
+    call fpopde
+    call fdiv               ; FACC = left / right
     jr t_loop
 
 eval_factor:
@@ -1009,6 +1029,8 @@ eval_factor:
     jr z,f_plus
     cp '-'
     jr z,f_neg
+    cp '.'
+    jr z,f_num
     cp '0'
     jr c,f_var
     cp '9'+1
@@ -1019,19 +1041,16 @@ f_var:
     cp 'Z'+1
     jp nc,b_err
     sub 'A'
-    add a,a
     ld e,a
-    ld d,$00               ; DE = VARS offset
+    ld d,$00               ; DE = letter index
     ld hl,(CURPTR)
     inc hl
     ld (CURPTR),hl
-    ld hl,VARS
-    add hl,de
-    ld a,(hl)
-    inc hl
-    ld h,(hl)
-    ld l,a
-    ret
+    ld a,e
+    call varptr             ; HL = &var
+    ld de,FACC              ; [C 2026-11-30] was reversed; it only
+    call fmov4              ; appeared to work because FACC still held
+    ret                     ; the previous statement's value
 f_plus:
     inc hl
     ld (CURPTR),hl
@@ -1040,67 +1059,207 @@ f_neg:
     inc hl
     ld (CURPTR),hl
     call eval_factor
-    call neghl
+    call fneg
     ret
 f_paren:
     inc hl
     ld (CURPTR),hl
     call eval_expr
-    push hl                 ; the value; the ')' check reloads HL
-    call skipsp
+    call skipsp             ; FACC survives the ')' check
     ld hl,(CURPTR)
     ld a,(hl)
     cp ')'
     jp nz,b_err
     inc hl
     ld (CURPTR),hl
-    pop hl
     ret
 
-f_num:                      ; literal 0..32767, else ?SYNTAX
-    ld de,$0000            ; DE = accumulator
+f_num:                      ; literal [digits][. digits] -> FACC
+                            ; (positive; unary minus is f_neg's job)
+    xor a
+    ld (FWRK),a
+    ld (FWRK+1),a
+    ld (FWRK+2),a
+    ld (FWRK+3),a
+    ld (FPRN+5),a           ; seen-point flag
+    ld c,$00                ; digits after the point
+    ld b,$00                ; seen-digit flag
 f_n1:
     ld hl,(CURPTR)
     ld a,(hl)
     sub '0'
-    jr c,f_nend
+    jp c,f_nchk
     cp $0a
-    jr nc,f_nend
-    ld c,a
-    ld b,$00               ; BC = digit
-    ex de,hl               ; HL = accumulator
-    add hl,hl              ; x2
-    jr c,f_over
-    ld d,h
-    ld e,l                 ; DE = 2*accumulator
-    add hl,hl              ; x4
-    jr c,f_over
-    add hl,hl              ; x8
-    jr c,f_over
-    add hl,de              ; x10 = x8 + x2
-    jr c,f_over
-    add hl,bc              ; +digit
-    jr c,f_over
-    bit 7,h
-    jr nz,f_over           ; literal must fit a positive signed 16-bit
-    ex de,hl               ; DE = new accumulator
+    jp nc,f_nchk
+    ld e,a                  ; the digit
+    ; N = N*10 + digit, 32-bit; bound first: high byte <= $18
+    ld a,(FWRK+3)
+    cp $19
+    jp nc,b_err
+    ; N2 = N << 1 into FWRK+4..7
+    ld hl,FWRK
+    ld a,(hl)
+    add a,a
+    ld (FWRK+4),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (FWRK+5),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (FWRK+6),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (FWRK+7),a
+    ; N <<= 3 (three 32-bit shifts)
+    ld hl,FWRK
+    ld a,(hl)
+    add a,a
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    ld hl,FWRK
+    ld a,(hl)
+    add a,a
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    ld hl,FWRK
+    ld a,(hl)
+    add a,a
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    ; N += digit FIRST: the N2 add below loads DE = FWRK+4 and
+    ; would destroy the digit held in E  [C 2026-11-30]
+    ld hl,FWRK
+    ld a,(hl)
+    add a,e
+    ld (hl),a
+    ; N += N2
+    ld hl,FWRK
+    ld de,FWRK+4
+    ld a,(de)
+    add a,(hl)
+    ld (hl),a
+    inc hl
+    inc de
+    ld a,(de)
+    adc a,(hl)
+    ld (hl),a
+    inc hl
+    inc de
+    ld a,(de)
+    adc a,(hl)
+    ld (hl),a
+    inc hl
+    inc de
+    ld a,(de)
+    adc a,(hl)
+    ld (hl),a
+    jr nc,f_nadv
+    inc hl
+    ld a,(hl)
+    inc a
+    ld (hl),a
+    jr nz,f_nadv
+    inc hl
+    ld a,(hl)
+    inc a
+    ld (hl),a
+    jr nz,f_nadv
+    inc hl
+    ld a,(hl)
+    inc a
+    ld (hl),a
+    jr nz,f_nadv
+    jp b_err
+f_nadv:
     ld hl,(CURPTR)
     inc hl
     ld (CURPTR),hl
-    jr f_n1
+    ld b,$01
+    ld a,(FPRN+5)
+    or a
+    jp z,f_n1
+    inc c
+    jp f_n1
+f_nchk:
+    ld hl,(CURPTR)
+    ld a,(hl)
+    cp '.'
+    jp nz,f_nend
+    ld a,(FPRN+5)
+    or a
+    jp nz,f_nend
+    inc hl
+    ld (CURPTR),hl
+    ld a,$01
+    ld (FPRN+5),a
+    jp f_n1
 f_nend:
-    ex de,hl               ; HL = value
+    ld a,b
+    or a
+    jp z,b_err             ; no digits at all
+    call fl32               ; FACC = N
+    ld a,c
+    or a
+    ret z
+    ld (FPRN+6),a
+f_n3:
+    ld hl,FACC
+    ld de,FOP
+    call fmov4             ; FOP = value
+    ld hl,pf_cten
+    ld de,FACC
+    call fmov4             ; FACC = 10.0
+    call fdiv               ; FACC = value / 10
+    ld a,(FPRN+6)
+    dec a
+    ld (FPRN+6),a
+    jr nz,f_n3
     ret
-f_over:
-    jp b_err
 
 ; ---------------------------------------------------------------------------
-; relations: expr [relop expr]; true = -1, false = 0; no relop means
-; the value itself is the condition
+; relations: expr [relop expr]; true = 1.0, false = 0.0; no relop
+; means the value itself is the condition (nonzero = true)
+; [C 2026-11-30, 10C-4a]
 ; ---------------------------------------------------------------------------
 eval_rel:
     call eval_expr
-    push hl
+    call fpush             ; the left operand; arms fpopde it
     call skipsp
     ld hl,(CURPTR)
     ld a,(hl)
@@ -1110,7 +1269,7 @@ eval_rel:
     jr z,er_gt
     cp '='
     jr z,er_eq
-    pop hl
+    call fpop
     ret
 er_lt:
     inc hl
@@ -1146,56 +1305,47 @@ er_eq:
     jr er_r_eq
 er_r_lt:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
-    jr c,er_c1
-    jr er_false
-er_c1:
-    jr nz,er_true
+    call fpopde             ; FOP = left
+    call fcmp
+    jr c,er_true
     jr er_false
 er_r_le:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
+    call fpopde             ; FOP = left
+    call fcmp
     jr c,er_true
     jr z,er_true
     jr er_false
 er_r_eq:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
+    call fpopde             ; FOP = left
+    call fcmp
     jr z,er_true
     jr er_false
 er_r_ne:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
+    call fpopde             ; FOP = left
+    call fcmp
     jr z,er_false
     jr er_true
 er_r_ge:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
+    call fpopde             ; FOP = left
+    call fcmp
     jr c,er_false
     jr er_true
 er_r_gt:
     call eval_expr
-    ex (sp),hl
-    pop de
-    call scmp
+    call fpopde             ; FOP = left
+    call fcmp
     jr c,er_false
-    jr nz,er_true
-    jr er_false
+    jr z,er_false
+    jr er_true
 er_true:
-    ld hl,$ffff
+    call fone
     ret
 er_false:
-    ld hl,$0000
+    call fzero
     ret
 
 ; scmp: signed compare of HL vs DE; Z if equal, C if HL < DE
@@ -1363,6 +1513,1527 @@ neghl:
     ret
 
 ; ---------------------------------------------------------------------------
+; MBF float core [C 2026-11-30, 10C-4a].  A float in RAM is
+; [exp][m0][m1][m2|sign]: exponent excess-128, sign = bit 7 of the
+; third mantissa byte, 23 stored mantissa bits with an implicit
+; leading 1 at the 0.5 weight (normalized 0.5 <= m < 1), exp 0 =
+; exact zero.  value = M24 * 2^(exp-152), M24 = 2^23 | stored bits.
+; All routines clobber AF,BC,DE,HL.  (FACC,FOP) carry (right,left):
+; fadd FACC+FOP, fsub FOP-FACC, fmul FACC*FOP, fdiv FOP/FACC, so
+; fpopde delivers the left operand naturally.  Division by zero and
+; raw exponent $FF are ?SYNTAX [S]; same-sign subtract cannot
+; overflow, fcmp is non-destructive.
+; ---------------------------------------------------------------------------
+
+fmov4:                  ; copy 4 bytes (HL) -> (DE)
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    ret
+
+fsave:                  ; FACC -> FTMP
+    ld hl,FACC
+    ld de,FTMP
+    call fmov4
+    ret
+
+fload:                  ; FTMP -> FACC
+    ld hl,FTMP
+    ld de,FACC
+    call fmov4
+    ret
+
+fzero:                  ; FACC = 0
+    xor a
+    ld (FACC),a
+    ld (FACC+1),a
+    ld (FACC+2),a
+    ld (FACC+3),a
+    ret
+
+fone:                   ; FACC = 1.0
+    xor a
+    ld (FACC+1),a
+    ld (FACC+2),a
+    ld a,$81
+    ld (FACC),a
+    xor a
+    ld (FACC+3),a
+    ret
+
+fneg:                  ; FACC = -FACC (zero stays zero)
+    ld a,(FACC+3)
+    xor $80
+    ld (FACC+3),a
+    ret
+
+fpush:                 ; push FACC below the return address:
+                        ; after return, [SP] = lo word, [SP+2] = hi
+    pop hl               ; our return address
+    ld bc,(FACC)         ; lo word
+    ld de,(FACC+2)       ; hi word
+    push de
+    push bc
+    push hl
+    ret
+
+fpop:                  ; FACC = pop; consumes the pushed float
+    pop hl               ; return address
+    pop bc               ; lo word
+    pop de               ; hi word
+    ld (FACC),bc
+    ld (FACC+2),de
+    jp (hl)
+
+fpopde:                ; FOP = pop; FACC untouched
+    pop hl
+    pop bc               ; lo word
+    pop de               ; hi word
+    ld (FOP),bc
+    ld (FOP+2),de
+    jp (hl)
+
+varptr:                ; A = letter index -> HL = PTOP + A*4
+    add a,a
+    add a,a
+    ld e,a
+    ld d,$00
+    ld hl,(PTOP)
+    add hl,de
+    ret
+
+; unpack the float at (HL) into the 5-byte block at (DE):
+; [exp][m0][m1][m2|implicit][sign]
+funpk:
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld (de),a
+    inc hl
+    inc de
+    ld a,(hl)
+    ld b,a               ; m2|sign
+    and $7f
+    add a,$80            ; restore the implicit leading 1
+    ld (de),a
+    inc de
+    xor a
+    bit 7,b
+    jr z,funpk1
+    inc a
+funpk1:
+    ld (de),a
+    ret
+
+fadd:                  ; FACC = FACC + FOP
+    ld a,(FOP)
+    or a
+    ret z               ; + 0
+    ld a,(FACC)
+    or a
+    jp z,fa_copyop      ; 0 + FOP
+    ld hl,FACC
+    ld de,FWRK
+    call funpk          ; block 1
+    ld hl,FOP
+    ld de,FWRK+5
+    call funpk          ; block 2
+    ; keep the larger exponent in block 1
+    ld a,(FWRK)
+    ld b,a
+    ld a,(FWRK+5)
+    cp b
+    jr c,fa_noswap         ; E2 < E1: block 1 already larger; equal
+                           ; falls through to a harmless swap
+    ld hl,FWRK
+    ld de,FWRK+5
+    ld c,$05
+fa_swap:
+    ld a,(de)
+    ld b,(hl)
+    ld (hl),a
+    ld a,b
+    ld (de),a
+    inc hl
+    inc de
+    dec c
+    jr nz,fa_swap
+fa_noswap:
+    ; align M2 down by d = E1-E2 (24-bit M2 at FWRK+6..8 lo..hi)
+    ld a,(FWRK)
+    ld c,a
+    ld a,(FWRK+5)
+    ld b,a
+    ld a,c
+    sub b
+    cp $18
+    jr nc,fa_zm2
+    ld b,a
+    or a
+    jr z,fa_sign
+fa_sh:
+    ld a,(FWRK+8)
+    srl a
+    ld (FWRK+8),a
+    ld a,(FWRK+7)
+    rra
+    ld (FWRK+7),a
+    ld a,(FWRK+6)
+    rra
+    ld (FWRK+6),a
+    djnz fa_sh
+    jr fa_sign
+fa_zm2:                 ; d >= 24: the shifted operand vanishes
+    xor a
+    ld (FWRK+6),a
+    ld (FWRK+7),a
+    ld (FWRK+8),a
+fa_sign:
+    ld a,(FWRK+4)
+    ld b,a
+    ld a,(FWRK+9)
+    xor b
+    and $01
+    jr nz,fa_sub
+    ; same sign: M1 + M2, sign = S1
+    ld a,(FWRK+3)
+    ld b,a               ; M1 hi
+    ld a,(FWRK+2)
+    ld c,a               ; M1 mid
+    ld a,(FWRK+1)
+    ld d,a               ; M1 lo
+    ld hl,FWRK+6         ; M2 lo,mid,hi
+    ld a,d
+    add a,(hl)
+    ld d,a
+    inc hl
+    ld a,c
+    adc a,(hl)
+    ld c,a
+    inc hl
+    ld a,b
+    adc a,(hl)
+    ld b,a
+    jr nc,fa_store
+    ; 25th bit: shift right once, bump the exponent
+    rr b
+    rr c
+    rr d
+    ld a,(FWRK)
+    inc a
+    cp $ff
+    jp z,b_err           ; exponent overflow: ?SYNTAX [S]
+    ld (FWRK),a
+fa_store:
+    ld a,d
+    ld (FWRK+1),a
+    ld a,c
+    ld (FWRK+2),a
+    ld a,b
+    ld (FWRK+3),a
+    jr fa_pack
+fa_sub:
+    ; opposite signs: M1 - M2; a borrow flips the sign and negates
+    ; M1 (24-bit two's complement gives |M2-M1|)
+    ld a,(FWRK+3)
+    ld b,a
+    ld a,(FWRK+2)
+    ld c,a
+    ld a,(FWRK+1)
+    ld d,a
+    ld hl,FWRK+6
+    ld a,d
+    sub (hl)
+    ld d,a
+    inc hl
+    ld a,c
+    sbc a,(hl)
+    ld c,a
+    inc hl
+    ld a,b
+    sbc a,(hl)
+    ld b,a
+    jr nc,fa_sb1
+    ld a,(FWRK+4)
+    xor $01
+    ld (FWRK+4),a
+    ld a,d
+    cpl
+    ld d,a
+    ld a,c
+    cpl
+    ld c,a
+    ld a,b
+    cpl
+    ld b,a
+    inc d
+    jr nz,fa_sb1
+    inc c
+    jr nz,fa_sb1
+    inc b
+fa_sb1:
+    ld a,b
+    or c
+    or d
+    jr z,fa_zero
+    ld a,d
+    ld (FWRK+1),a
+    ld a,c
+    ld (FWRK+2),a
+    ld a,b
+    ld (FWRK+3),a
+fa_norm1:
+    ; shift the 24-bit mantissa LEFT one place: LOW byte first so the
+    ; carry flows up the chain (hi-first order feeds each byte's bit 0
+    ; from the byte ABOVE it and scrambles the value) [C 2026-11-30]
+    ld a,(FWRK+3)
+    bit 7,a
+    jr nz,fa_pack
+    ld a,(FWRK+1)
+    add a,a
+    ld (FWRK+1),a
+    ld a,(FWRK+2)
+    rla
+    ld (FWRK+2),a
+    ld a,(FWRK+3)
+    rla
+    ld (FWRK+3),a
+    ld a,(FWRK)
+    dec a
+    jr z,fa_zero         ; underflow to zero
+    ld (FWRK),a
+    jr fa_norm1
+fa_zero:
+    jp fzero
+fa_pack:
+    ld a,(FWRK)
+    ld (FACC),a
+    ld a,(FWRK+1)
+    ld (FACC+1),a
+    ld a,(FWRK+2)
+    ld (FACC+2),a
+    ld a,(FWRK+3)
+    and $7f
+    ld b,a
+    ld a,(FWRK+4)
+    or a
+    jr z,fa_p1
+    ld a,b
+    or $80
+    ld b,a
+fa_p1:
+    ld a,b
+    ld (FACC+3),a
+    ret
+fa_copyop:
+    ld hl,FOP
+    ld de,FACC
+    call fmov4
+    ret
+
+fsub:                  ; FACC = FOP - FACC
+    call fneg
+    jp fadd
+
+fmul:                  ; FACC = FACC * FOP
+    ld a,(FACC)
+    or a
+    ret z
+    ld a,(FOP)
+    or a
+    jp z,fm_zero
+    ld hl,FACC
+    ld de,FWRK
+    call funpk
+    ld hl,FOP
+    ld de,FWRK+5
+    call funpk
+    ; result sign = S1 xor S2 into block 1's slot
+    ld a,(FWRK+4)
+    ld b,a
+    ld a,(FWRK+9)
+    xor b
+    and $01
+    ld (FWRK+4),a
+    ; P = M1 * M2, 48 bits at FWRK+10..15 (lo..hi), shift-add over
+    ; 24 M2 bits; M1 lives in C(lo),D(mid),E(hi)
+    xor a
+    ld (FWRK+10),a
+    ld (FWRK+11),a
+    ld (FWRK+12),a
+    ld (FWRK+13),a
+    ld (FWRK+14),a
+    ld (FWRK+15),a
+    ld a,(FWRK+1)
+    ld c,a
+    ld a,(FWRK+2)
+    ld d,a
+    ld a,(FWRK+3)
+    ld e,a
+    ld b,$18
+fm_loop:
+    ; P <<= 1 (48-bit at FWRK+10..15)
+    ld hl,FWRK+10
+    sla (hl)
+    inc hl
+    rl (hl)
+    inc hl
+    rl (hl)
+    inc hl
+    rl (hl)
+    inc hl
+    rl (hl)
+    inc hl
+    rl (hl)
+    ; M2's current MSB set: P += M1 (24-bit add into P's low half)
+    ld a,(FWRK+8)
+    bit 7,a
+    jr z,fm_noadd
+    ld hl,FWRK+10
+    ld a,(hl)
+    add a,c
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    adc a,d
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    adc a,e
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    adc a,$00
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    adc a,$00
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    adc a,$00
+    ld (hl),a
+fm_noadd:
+    ; M2 <<= 1 (24-bit at FWRK+6..8)
+    ld hl,FWRK+6
+    sla (hl)
+    inc hl
+    rl (hl)
+    inc hl
+    rl (hl)
+    djnz fm_loop
+    ; normalize to 24 bits: mantissa m = P bits 47..24 (bytes
+    ; FWRK+13..15) when bit 47 is set, adj = 0; when bit 47 is clear
+    ; the product is < 0.5, so shift m LEFT once (bit 47 comes from
+    ; bit 46, the new LSB from byte +12's bit 7) and adj = 1.
+    ; Shifting P right instead would halve the product twice.
+    ; round the product to the nearest 24-bit mantissa before
+    ; normalizing: a truncated product makes repeated *10 scaling
+    ; drift below 1 and mangles E-form output.  [C 2026-11-30]
+    ld a,(FWRK+15)
+    bit 7,a
+    jr nz,fm_rA
+    ; bit 47 clear: mantissa = P bits 23..46; dropped bits 0..22,
+    ; half = 2^22 = bit 6 of +12
+    ld a,(FWRK+12)
+    bit 6,a
+    jr z,fm_rB
+    ld a,(FWRK+12)
+    add a,$80             ; +1 at the mantissa LSB (P bit 23)
+    ld (FWRK+12),a
+    jr nc,fm_rB
+    ld hl,FWRK+13
+    inc (hl)
+    jr nz,fm_rB
+    inc hl
+    inc (hl)
+    jr nz,fm_rB
+    inc hl
+    inc (hl)
+    jr nz,fm_rB
+    ; carried into bit 47: the rounded product is 2^47 exactly:
+    ; mantissa 0x800000, adj 0
+    ld a,$80
+    ld (FWRK+13),a
+    xor a
+    ld (FWRK+14),a
+    ld (FWRK+15),a
+    jp fm_adj0
+fm_rB:
+    ld a,(FWRK+12)
+    add a,a              ; C = old bit 23 of P
+    ld a,(FWRK+13)
+    rla
+    ld (FWRK+13),a
+    ld a,(FWRK+14)
+    rla
+    ld (FWRK+14),a
+    ld a,(FWRK+15)
+    rla
+    ld (FWRK+15),a
+    ld a,$01
+    ld (FWRK+9),a
+    jr fm_e
+fm_rA:
+    ; bit 47 set: mantissa = P bits 24..47; dropped bits 0..23,
+    ; half = 2^23 = bit 7 of +12
+    ld a,(FWRK+12)
+    bit 7,a
+    jr z,fm_adj0
+    ld hl,FWRK+13
+    inc (hl)
+    jr nz,fm_adj0
+    inc hl
+    inc (hl)
+    jr nz,fm_adj0
+    inc hl
+    inc (hl)
+    jr nz,fm_adj0
+    ; carry out of bit 47: rounded up to 2^48: mantissa 0x800000,
+    ; adj $FF (the exp computation subtracts C from D)
+    ld a,$80
+    ld (FWRK+13),a
+    xor a
+    ld (FWRK+14),a
+    ld (FWRK+15),a
+    ld a,$ff
+    ld (FWRK+9),a
+    jr fm_e
+fm_adj0:
+    xor a
+    ld (FWRK+9),a
+fm_e:
+    ; exp = E1 + E2 - $80 - adjust, kept as a 16-bit E:D so the
+    ; ADD's carry (normal: E1+E2 >= $100) is not mistaken for
+    ; overflow.  Overflow iff exp16 >= $100; zero iff exp16 <= 0.
+    ld a,(FWRK)
+    ld b,a
+    ld a,(FWRK+5)
+    add a,b
+    ld d,a
+    sbc a,a
+    cpl
+    inc a                 ; A = 1 if the add carried else 0
+    ld e,a                ; E:D = E1 + E2
+    ld a,(FWRK+9)
+    ld c,a                ; C = adjust
+    ld a,d
+    sub $80
+    ld d,a
+    jr nc,fm_e1
+    dec e
+fm_e1:
+    ld a,d
+    sub c
+    ld d,a
+    jr nc,fm_e2
+    dec e
+fm_e2:
+    ld a,e
+    bit 7,a
+    jr nz,fm_zero         ; exp16 negative: underflow to zero
+    ld a,d
+    or a
+    jp z,fm_zero
+    ld a,e
+    or a
+    jp nz,fm_ovf          ; exp16 >= $100
+    ld a,d
+    ld (FACC),a
+    ld a,(FWRK+13)
+    ld (FACC+1),a
+    ld a,(FWRK+14)
+    ld (FACC+2),a
+    ld a,(FWRK+15)
+    and $7f
+    ld b,a
+    ld a,(FWRK+4)
+    or a
+    jr z,fm_p1
+    ld a,b
+    or $80
+    ld b,a
+fm_p1:
+    ld a,b
+    ld (FACC+3),a
+    ret
+fm_zero:
+    jp fzero
+fm_ovf:
+    jp b_err
+
+fdiv:                  ; FACC = FOP / FACC
+    ld a,(FACC)
+    or a
+    jp z,b_err          ; division by zero: ?SYNTAX [S 2026-11-30]
+    ld a,(FOP)
+    or a
+    jp z,fd_zero
+    ld hl,FOP
+    ld de,FWRK
+    call funpk
+    ld hl,FACC
+    ld de,FWRK+5
+    call funpk
+    ; result sign
+    ld a,(FWRK+4)
+    ld b,a
+    ld a,(FWRK+9)
+    xor b
+    and $01
+    ld (FWRK+4),a
+    ; Q = floor(M1 * 2^24 / M2) by shift-subtract long division:
+    ; numerator M1 << 24 into bytes +13..15, remainder R at +1..3,
+    ; quotient bits fill the numerator area from bit 0 as it shifts
+    xor a
+    ld (FWRK+10),a
+    ld (FWRK+11),a
+    ld (FWRK+12),a
+    ld (FWRK+9),a        ; pending quotient bit
+    ld a,(FWRK+1)
+    ld (FWRK+13),a
+    ld a,(FWRK+2)
+    ld (FWRK+14),a
+    ld a,(FWRK+3)
+    ld (FWRK+15),a
+    xor a
+    ld (FWRK+1),a
+    ld (FWRK+2),a
+    ld (FWRK+3),a
+    ld b,$30
+fd_loop:
+    ; shift the 48-bit area left, ORing the pending bit into the LSB.
+    ; `or e' would CLEAR the carry from `add a,a' and sever the byte
+    ; chain, so the pending test uses BIT (flags-except-Z untouched)
+    ; and SET (no flags) instead.  [C 2026-11-30]
+    ld a,(FWRK+9)
+    ld e,a
+    ld a,(FWRK+10)
+    add a,a
+    ld (FWRK+10),a
+    bit 0,e
+    jr z,fd_w1
+    ld hl,FWRK+10
+    set 0,(hl)
+fd_w1:
+    ld a,(FWRK+11)
+    rla
+    ld (FWRK+11),a
+    ld a,(FWRK+12)
+    rla
+    ld (FWRK+12),a
+    ld a,(FWRK+13)
+    rla
+    ld (FWRK+13),a
+    ld a,(FWRK+14)
+    rla
+    ld (FWRK+14),a
+    ld a,(FWRK+15)
+    rla
+    ld (FWRK+15),a     ; C = old bit 47
+    ; R = R << 1 | bit 47 (low byte first: the new bit enters at
+    ; bit 0 of +1, not bit 0 of the high byte)
+    ld a,(FWRK+1)
+    rla
+    ld (FWRK+1),a
+    ld a,(FWRK+2)
+    rla
+    ld (FWRK+2),a
+    ld a,(FWRK+3)
+    rla
+    ld (FWRK+3),a
+    jr c,fd_sub           ; R overflowed 24 bits: R' >= 2^24 > M2,
+                           ; subtract (mod-2^24 gives the right bits)
+    ; R >= M2 ?
+    ld a,(FWRK+3)
+    ld d,a
+    ld a,(FWRK+8)
+    cp d
+    jr c,fd_sub
+    jr nz,fd_q0
+    ld a,(FWRK+2)
+    ld d,a
+    ld a,(FWRK+7)
+    cp d
+    jr c,fd_sub
+    jr nz,fd_q0
+    ld a,(FWRK+1)
+    ld d,a
+    ld a,(FWRK+6)
+    cp d
+    jr c,fd_sub
+    jr nz,fd_q0
+    jr fd_sub            ; equal: subtract (R becomes 0)
+fd_q0:
+    xor a
+    ld (FWRK+9),a
+    jr fd_next
+fd_sub:
+    ld hl,FWRK+6
+    ld a,(FWRK+1)
+    sub (hl)
+    ld (FWRK+1),a
+    inc hl
+    ld a,(FWRK+2)
+    sbc a,(hl)
+    ld (FWRK+2),a
+    inc hl
+    ld a,(FWRK+3)
+    sbc a,(hl)
+    ld (FWRK+3),a
+    ld a,$01
+    ld (FWRK+9),a
+fd_next:
+    dec b
+    jp nz,fd_loop          ; the body exceeds djnz range
+    ; the pending bit is applied by fd_qdone's final W shift itself:
+    ; applying it here too would enter it twice, one bit apart
+    ; [C 2026-11-30]
+fd_qdone:
+    ; the loop leaves quotient bit j at register position j-1 with the
+    ; final bit pending: one more W shift (losing the stale bit 47)
+    ; completes Q = floor(M1 * 2^24 / M2) in W, bits 0..24.
+    ld a,(FWRK+9)
+    ld e,a
+    ld a,(FWRK+10)
+    add a,a
+    ld (FWRK+10),a
+    bit 0,e
+    jr z,fd_w2
+    ld hl,FWRK+10
+    set 0,(hl)
+fd_w2:
+    ld a,(FWRK+11)
+    rla
+    ld (FWRK+11),a
+    ld a,(FWRK+12)
+    rla
+    ld (FWRK+12),a
+    ld a,(FWRK+13)
+    rla
+    ld (FWRK+13),a
+    ld a,(FWRK+14)
+    rla
+    ld (FWRK+14),a
+    ld a,(FWRK+15)
+    rla
+    ld (FWRK+15),a
+    ld a,(FWRK+13)
+    and $01
+    jr nz,fd_hi
+    ; Q bit 24 clear: quotient < 1; the fraction lives in R
+    ; (+1..3): round up iff 2R >= M2  [C 2026-11-30]
+    ld a,(FWRK+1)
+    add a,a
+    ld (FWRK+1),a
+    ld a,(FWRK+2)
+    rla
+    ld (FWRK+2),a
+    ld a,(FWRK+3)
+    rla
+    ld (FWRK+3),a
+    jr c,fd_rinc
+    ld a,(FWRK+3)
+    ld b,a
+    ld a,(FWRK+8)
+    cp b
+    jr c,fd_rinc
+    jr nz,fd_rkeep
+    ld a,(FWRK+2)
+    ld b,a
+    ld a,(FWRK+7)
+    cp b
+    jr c,fd_rinc
+    jr nz,fd_rkeep
+    ld a,(FWRK+1)
+    ld b,a
+    ld a,(FWRK+6)
+    cp b
+    jr c,fd_rinc          ; 2R > M2
+    jr fd_rinc            ; equal: half rounds up
+fd_rkeep:
+    jr fd_qnorm
+fd_rinc:
+    ld hl,FWRK+10
+    inc (hl)
+    jr nz,fd_qnorm
+    inc hl
+    inc (hl)
+    jr nz,fd_qnorm
+    inc hl
+    inc (hl)
+    jr nz,fd_qnorm
+    ; rounded up to exactly 2^24: mantissa 0x800000, adj = 1
+    xor a
+    ld (FWRK+10),a
+    ld (FWRK+11),a
+    ld a,$80
+    ld (FWRK+12),a
+    ld a,$01
+    ld (FWRK+9),a
+    jp fd_exp
+fd_hi:
+    ; Q bit 24 set: quotient in [1,2); the 24-bit mantissa is the
+    ; 25-bit Q shifted right once (not just the low bytes), adj = 1;
+    ; a dropped half (Q bit 0) rounds up  [C 2026-11-30]
+    ld a,(FWRK+10)
+    bit 0,a
+    jr z,fd_h1
+    ld a,$01
+    ld (FWRK+9),a
+    jr fd_h2
+fd_h1:
+    xor a
+    ld (FWRK+9),a
+fd_h2:
+    ld a,(FWRK+13)
+    rrca                  ; C = Q bit 24
+    ld a,(FWRK+12)
+    rra
+    ld (FWRK+12),a
+    ld a,(FWRK+11)
+    rra
+    ld (FWRK+11),a
+    ld a,(FWRK+10)
+    rra
+    ld (FWRK+10),a
+    ld a,(FWRK+9)
+    or a
+    jr z,fd_h3
+    ; round the dropped half up
+    ld hl,FWRK+10
+    inc (hl)
+    jr nz,fd_h3
+    inc hl
+    inc (hl)
+    jr nz,fd_h3
+    inc hl
+    inc (hl)
+    jr nz,fd_h3
+    ; carried to 2^24: mantissa 0x800000, adj = 2
+    xor a
+    ld (FWRK+10),a
+    ld (FWRK+11),a
+    ld a,$80
+    ld (FWRK+12),a
+    ld a,$02
+    ld (FWRK+9),a
+    jp fd_exp
+fd_h3:
+    ld a,$01
+    ld (FWRK+9),a        ; exponent adjust
+    jr fd_exp
+fd_qnorm:
+    xor a
+    ld (FWRK+9),a
+fd_exp:
+    ; E = E1 - E2 + $80 + adjust as a 16-bit D:E so a borrow from
+    ; E1-E2 (normal whenever the quotient < 1) is not mistaken for
+    ; underflow.  Overflow iff exp16 >= $100; zero iff exp16 <= 0.
+    ld a,(FWRK)
+    ld b,a               ; E1
+    ld a,(FWRK+5)
+    ld c,a               ; E2
+    ld a,b
+    sub c
+    ld e,a               ; low byte of E1-E2
+    sbc a,a
+    ld d,a               ; $FF if borrow, else $00
+    ld a,e
+    add a,$80
+    ld e,a
+    ld a,d
+    adc a,$00
+    ld d,a               ; D:E = E1-E2+$80
+    ld a,(FWRK+9)
+    ld c,a               ; adjust
+    ld a,e
+    add a,c
+    ld e,a
+    ld a,d
+    adc a,$00
+    ld d,a               ; D:E = exp16
+    ld a,d
+    bit 7,a
+    jr nz,fd_zero        ; negative: underflow
+    or a
+    jr nz,fd_ovf         ; >= $100
+    ld a,e
+    or a
+    jp z,fd_zero
+    ld (FACC),a
+    ld a,(FWRK+10)
+    ld (FACC+1),a
+    ld a,(FWRK+11)
+    ld (FACC+2),a
+    ld a,(FWRK+12)
+    and $7f
+    ld b,a
+    ld a,(FWRK+4)
+    or a
+    jr z,fd_p1
+    ld a,b
+    or $80
+    ld b,a
+fd_p1:
+    ld a,b
+    ld (FACC+3),a
+    ret
+fd_zero:
+    jp fzero
+fd_ovf:
+    jp b_err
+
+; fcmp: Z if FOP == FACC, C if FOP < FACC; non-destructive, byte-wise
+fcmp:
+    ld a,(FOP)
+    or a
+    jr nz,fc_lnz
+    ld a,(FACC)
+    or a
+    jr z,fc_eq           ; both zero
+    ld a,(FACC+3)
+    bit 7,a
+    jr nz,fc_nc          ; right negative: 0 > r
+    jr fc_c              ; right positive: 0 < r
+fc_lnz:
+    ld a,(FACC)
+    or a
+    jr nz,fc_both
+    ld a,(FOP+3)
+    bit 7,a
+    jr z,fc_nc           ; left positive, right zero
+    jr fc_c              ; left negative: l < 0
+fc_both:
+    ld a,(FOP+3)
+    ld b,a
+    ld a,(FACC+3)
+    xor b
+    bit 7,a
+    jr nz,fc_sdiff
+    ; same sign: compare exponents, then mantissa bytes
+    ld a,(FOP)
+    ld b,a               ; b = left exponent
+    ld a,(FACC)
+    cp b                 ; A = right exponent; carry: left > right
+    jr c,fc_magg
+    jr nz,fc_magl
+    ld a,(FOP+3)
+    and $7f
+    ld b,a
+    ld a,(FACC+3)
+    and $7f
+    cp b
+    jr c,fc_magg
+    jr nz,fc_magl
+    ld a,(FOP+2)
+    ld b,a
+    ld a,(FACC+2)
+    cp b
+    jr c,fc_magg
+    jr nz,fc_magl
+    ld a,(FOP+1)
+    ld b,a
+    ld a,(FACC+1)
+    cp b
+    jr c,fc_magg
+    jr nz,fc_magl
+    jr fc_eq
+fc_magl:                ; |left| < |right|
+    ld a,(FOP+3)
+    bit 7,a
+    jr nz,fc_gt          ; both negative: l > r
+    jr fc_c
+fc_magg:                ; |left| > |right|
+    ld a,(FOP+3)
+    bit 7,a
+    jr nz,fc_c           ; both negative: l < r
+    jr fc_gt
+fc_sdiff:               ; left negative, right positive: l < r
+    ld a,(FOP+3)
+    bit 7,a
+    jr nz,fc_c
+    jr fc_gt
+fc_eq:
+    xor a
+    ret
+fc_gt:
+    ld a,$01
+    or a
+    ret
+fc_c:
+    ld a,$01
+    or a                   ; NZ, clears C
+    scf                    ; set C, NZ survives
+    ret
+fc_nc:
+    ld a,$01
+    or a
+    ret
+
+; fl16: unsigned HL -> FACC
+fl16:
+    call fzero
+    ld a,h
+    or l
+    ret z
+    ld b,$00
+fl1:
+    bit 7,h
+    jr nz,fl2
+    add hl,hl
+    inc b
+    jr fl1
+fl2:
+    ld a,$90
+    sub b
+    ld (FACC),a
+    ld a,h
+    and $7f
+    ld (FACC+3),a
+    ld a,l
+    ld (FACC+2),a
+    xor a
+    ld (FACC+1),a
+    ret
+
+; ft16: FACC -> HL truncated signed; ?SYNTAX if |v| >= 32768
+ft16:
+    ld a,(FACC)
+    or a
+    jr z,ft_z
+    cp $90
+    jp nc,b_err
+    ld c,a
+    ld a,$98
+    sub c               ; shift count = 152 - e
+    ld b,a
+    ld a,(FACC+3)
+    and $7f
+    add a,$80           ; M24 hi with the implicit bit
+    ld c,a
+    ld a,(FACC+2)
+    ld d,a              ; mid
+    ld a,(FACC+1)
+    ld e,a              ; lo
+ft1:
+    srl c
+    rr d
+    rr e
+    djnz ft1
+    ld h,d
+    ld l,e
+    ld a,(FACC+3)
+    bit 7,a
+    ret z
+    jp neghl
+ft_z:
+    ld hl,$0000
+    ret
+
+; fl32: 32-bit N at FWRK (lo..hi) -> FACC (positive)
+fl32:
+    ld a,(FWRK)
+    or a
+    jr nz,fl3_0
+    ld a,(FWRK+1)
+    or a
+    jr nz,fl3_0
+    ld a,(FWRK+2)
+    or a
+    jr nz,fl3_0
+    ld a,(FWRK+3)
+    or a
+    jr nz,fl3_0
+    jp fzero
+fl3_0:
+    ld b,$00
+fl3_1:
+    ld a,(FWRK+3)
+    bit 7,a
+    jr nz,fl3_2
+    ld hl,FWRK          ; N <<= 1
+    ld a,(hl)
+    add a,a
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc hl
+    ld a,(hl)
+    rla
+    ld (hl),a
+    inc b
+    jr fl3_1
+fl3_2:
+    ; e = $A0 - shifts; M24 = N >> 8 (exact while shifts >= 8)
+    ld a,$a0
+    sub b
+    ld (FACC),a
+    ld a,(FWRK+1)
+    ld (FACC+1),a
+    ld a,(FWRK+2)
+    ld (FACC+2),a
+    ld a,(FWRK+3)
+    and $7f
+    ld (FACC+3),a
+    ret
+
+; ft32: FACC -> DE:HL truncated signed; ?SYNTAX if |v| >= 2^31
+ft32:
+    ld a,(FACC)
+    or a
+    jr z,ft3_z
+    cp $a0
+    jp nc,b_err
+    ; load M24 into DE:HL = [0, m2|implicit, m1, m0]
+    ld a,(FACC+3)
+    and $7f
+    add a,$80
+    ld e,a
+    ld d,$00
+    ld a,(FACC+2)
+    ld h,a
+    ld a,(FACC+1)
+    ld l,a
+    ld a,(FACC)
+    cp $99               ; e > 152: shift left e-152 times
+    jr c,ft3_right
+    sub $98
+    ld b,a
+    jr ft3_l
+ft3_right:
+    ld a,$98
+    ld b,a
+    ld a,(FACC)
+    ld c,a
+    ld a,b
+    sub c               ; shift count = 152 - e
+    ld b,a
+    or a
+    jr z,ft3_sign
+ft3_r:
+    srl d
+    rr e
+    rr h
+    rr l
+    djnz ft3_r
+    jr ft3_sign
+ft3_l:
+    add hl,hl
+    rl e
+    rl d
+    djnz ft3_l
+ft3_sign:
+    ld a,(FACC+3)
+    bit 7,a
+    ret z
+    ld a,l
+    cpl
+    ld l,a
+    ld a,h
+    cpl
+    ld h,a
+    ld a,e
+    cpl
+    ld e,a
+    ld a,d
+    cpl
+    ld d,a
+    inc l
+    jr nz,ft3_done
+    inc h
+    jr nz,ft3_done
+    inc e
+    jr nz,ft3_done
+    inc d
+ft3_done:
+    ret
+ft3_z:
+    ld de,$0000
+    ld hl,$0000
+    ret
+
+; ---------------------------------------------------------------------------
+; float printing, MS style [S 2026-11-30]: leading space for
+; non-negative, '-' for negative; zero prints " 0"; values >= 1e8
+; or < 0.01 (nonzero) print d[.ddddd]E±nn; others print fixed with
+; integers undotted, fractions trimmed of trailing zeros, at most
+; six significant digits past the integer part, and no '0' before a
+; leading '.' [TBD: exact digit behaviour vs the S2 oracle, pin
+; when media available]
+; ---------------------------------------------------------------------------
+prf:
+    ld a,(FACC)
+    or a
+    jr nz,pf_sign
+    ld a,' '
+    call PUTC
+    ld a,'0'
+    call PUTC
+    ret
+pf_sign:
+    ld a,(FACC+3)
+    bit 7,a
+    jr z,pf_pos
+    ld a,'-'
+    call PUTC
+    call fneg
+    jr pf_class
+pf_pos:                         ; MS style: a leading space for positives
+    ld a,' '
+    call PUTC
+pf_class:
+    call fsave                 ; FTMP = |v|
+    ld hl,pf_c1e8
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; 1e8 vs v: C|Z iff v >= 1e8
+    jp c,pf_eform
+    jp z,pf_eform
+    ld hl,pf_c001
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; 0.01 vs v: C|Z iff v >= 0.01
+    jr c,pf_fixed
+    jr z,pf_fixed
+    jp pf_eform
+pf_fixed:
+    call fload                 ; FACC = |v|
+    xor a
+    ld (FPRN+6),a
+    call ft32                  ; DE:HL = integer part
+    ld a,d
+    or e
+    or h
+    or l
+    jr z,pf_frac_only
+    ld a,l
+    ld (FWRK),a
+    ld a,h
+    ld (FWRK+1),a
+    ld a,e
+    ld (FWRK+2),a
+    ld a,d
+    ld (FWRK+3),a
+    call pf_int
+    call fl32                  ; FACC = integer part as a float
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4
+    call fsub                  ; FACC = v - int = fraction
+    ld a,(FPRN+6)
+    cp $06
+    jp nc,pf_done              ; six significant digits used up
+    ld e,a
+    ld a,$06
+    sub e
+    ld b,a                     ; fraction digit budget
+    call pf_frac
+pf_done:
+    ret
+pf_frac_only:
+    ld b,$06
+    call pf_frac
+    ret
+
+; pf_frac: B = digit budget, FACC = f; digits land in FPRN.  The
+; count and budget live in TMPFR/TMPFR+1 (find/store scratch,
+; PRINT) because ft16, fl16, fadd and fmul all clobber BC.
+; [C 2026-11-30]
+pf_frac:
+    xor a
+    ld (TMPFR),a               ; digits produced
+    ld a,b
+    ld (TMPFR+1),a             ; budget
+pf_fr1:
+    ld hl,pf_cten
+    ld de,FOP
+    call fmov4
+    call fmul                  ; FACC = f * 10
+    call fsave                 ; FTMP = f * 10
+    call ft16                  ; HL = digit
+    push hl
+    call fl16                  ; FACC = digit as a float
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4
+    call fsub                  ; FACC = f*10 - digit
+    pop hl
+    ld a,l
+    add a,'0'
+    ld (TMPCUR),a              ; digit char stash (idle store scratch)
+    ld a,(TMPFR)
+    ld e,a
+    inc a
+    ld (TMPFR),a               ; count++
+    ld d,$00
+    ld hl,FPRN
+    add hl,de
+    ld a,(TMPCUR)
+    ld (hl),a
+    ld a,(TMPFR)
+    ld e,a
+    ld a,(TMPFR+1)
+    cp e
+    jr z,pf_fr_trim            ; budget spent
+    jr c,pf_fr_trim
+    ld a,(FACC)
+    or a
+    jp z,pf_fr_trim            ; exact: remainder zero
+    jp pf_fr1
+pf_fr_trim:
+    ld a,(TMPFR)
+    or a
+    ret z
+    ld b,a
+pf_fr2:
+    dec b
+    ld d,$00
+    ld e,b
+    ld hl,FPRN
+    add hl,de
+    ld a,(hl)
+    cp '0'
+    jr nz,pf_fr_print
+    ld a,b
+    or a
+    ret z                     ; all zeros: no decimal point
+    jr pf_fr2
+pf_fr_print:
+    ld a,'.'
+    push bc
+    call PUTC
+    pop bc
+    ld c,$00
+pf_fr3:
+    ld d,$00
+    ld e,c
+    ld hl,FPRN
+    add hl,de
+    ld a,(hl)
+    push bc
+    call PUTC
+    pop bc
+    ld a,c
+    cp b
+    jr z,pf_fr4
+    inc c
+    jr pf_fr3
+pf_fr4:
+    ret
+
+; pf_int: DE:HL = unsigned integer part (nonzero); prints decimal
+; digits without leading zeros; the digit count lands in (FPRN+6)
+pf_int:
+    ld c,$00
+pf_in1:
+    push bc
+    call pf_udiv10
+    pop bc
+    add a,'0'
+    push af
+    inc c
+    ld a,d
+    or e
+    or h
+    or l
+    jr nz,pf_in1
+    ld b,$00                   ; started flag
+pf_in2:
+    pop af                     ; A = digit char
+    dec c
+    push af
+    cp '0'
+    jr nz,pf_in3
+    ld a,b
+    or a
+    jr nz,pf_in3
+    ld a,c
+    or a
+    jr z,pf_in3                ; last digit prints even if zero
+    pop af                     ; discard the suppressed zero
+    jr pf_in4
+pf_in3:
+    pop af
+    push bc
+    call PUTC
+    pop bc
+    ld b,$01
+    ld a,(FPRN+6)
+    inc a
+    ld (FPRN+6),a
+pf_in4:
+    ld a,c
+    or a
+    jr nz,pf_in2
+    ret
+
+; pf_udiv10: DE:HL / 10 -> DE:HL, remainder in A (clobbers BC)
+pf_udiv10:
+    ld b,$20
+    xor a
+    ld c,a                     ; remainder
+pf_ud1:
+    ld a,l
+    add a,a
+    ld l,a
+    ld a,h
+    rla
+    ld h,a
+    ld a,e
+    rla
+    ld e,a
+    ld a,d
+    rla
+    ld d,a                     ; C = old bit 31
+    ld a,c
+    rla                        ; rem*2 + bit 31: rla folds the C the
+                               ; 32-bit shift just produced; `add a,a'
+                               ; would destroy it [C 2026-11-30]
+    cp $0a
+    jr c,pf_ud2
+    sub $0a
+    set 0,l
+pf_ud2:
+    ld c,a
+    djnz pf_ud1
+    ld a,c
+    ret
+
+pf_eform:
+    call fload                 ; FACC = |v|
+    xor a
+    ld (FPRN+7),a              ; decimal exponent (fmul/fdiv clobber C,
+                               ; so it lives in RAM; FPRN+7 is the E-tail
+                               ; scratch and pf_frac's TMPCUR stash is
+                               ; separate) [C 2026-11-30]
+pf_e1:
+    call fsave                 ; FTMP = v
+    ld hl,pf_cten
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; 10 vs v
+    jr c,pf_e2
+    jr z,pf_e2
+    call fload
+    ld hl,pf_cone
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; 1 vs v
+    jp c,pf_e3
+    jp z,pf_e3
+    ld hl,pf_cten              ; v < 1: v *= 10, exp--
+    ld de,FOP
+    call fmov4
+    call fmul
+    ld hl,FPRN+7
+    dec (hl)
+    jp pf_e1
+pf_e2:                         ; v >= 10: v /= 10, exp++
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4                 ; FOP = v
+    ld hl,pf_cten
+    ld de,FACC
+    call fmov4                 ; FACC = 10
+    call fdiv
+    ld hl,FPRN+7
+    inc (hl)
+    jp pf_e1
+pf_e3:                         ; v in [1,10), FACC = v
+    call fsave                 ; FTMP = v (first: fsave clobbers HL,
+                               ; which ft16's digit must survive into
+                               ; fl16) [C 2026-11-30]
+    call ft16                  ; HL = first digit (1..9)
+    push hl
+    call fl16                  ; FACC = digit
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4
+    call fsub                  ; FACC = fraction
+    pop hl
+    ld a,l
+    add a,'0'
+    call PUTC
+    ld b,$05
+    call pf_frac
+    ld a,'E'
+    call PUTC
+    ld a,(FPRN+7)
+    ld c,a
+    bit 7,a
+    jr z,pf_e4
+    ld a,'-'
+    push bc
+    call PUTC
+    pop bc
+    ld a,c
+    cpl
+    inc a
+    ld c,a
+    jr pf_e5
+pf_e4:
+    ld a,'+'
+    push bc
+    call PUTC
+    pop bc
+pf_e5:                         ; two exponent digits, tens first
+    ld a,c
+    ld b,$00
+pf_e6:
+    cp $0a
+    jr c,pf_e7
+    sub $0a
+    inc b
+    jr pf_e6
+pf_e7:
+    add a,'0'
+    ld (FPRN+7),a
+    ld a,b
+    add a,'0'
+    push bc
+    call PUTC
+    pop bc
+    ld a,(FPRN+7)
+    push bc
+    call PUTC
+    pop bc
+    ret
+
+; float constants (MBF: [exp][m0][m1][m2|sign])
+pf_cten:                       ; 10.0
+    db $84,$00,$00,$20
+pf_cone:                       ; 1.0
+    db $81,$00,$00,$00
+pf_c1e8:                       ; 1e8
+    db $9b,$20,$bc,$3e
+pf_c001:                       ; 0.01
+    db $7a,$0a,$d7,$23
+
+; ---------------------------------------------------------------------------
 ; program store: [link w][line# w][body NUL] records at PROG
 ; ---------------------------------------------------------------------------
 ; bodylen: HL record -> DE = body length (no NUL); clobbers A,HL,BC
@@ -1511,6 +3182,7 @@ sd_noshift:
 ; store_line: CURPTR at the leading number; number + body = record
 store_line:
     call f_num
+    call ft16
     ld a,h
     or l
     jp z,b_err               ; line number 0 invalid
@@ -1586,11 +3258,21 @@ sl_at:
     ld hl,$0005
     add hl,bc
     ld (TMPCUR),hl           ; NEED = 5 + body length
-    ; room: PTOP + NEED <= PROGEND
+    ; room: PTOP + NEED + VARSZ <= ceiling (LOADTOP on the CLOAD
+    ; path, TYPETOP for typed entry; vars live above PTOP) [10C-4a]
     ld hl,(PTOP)
     ld de,(TMPCUR)
     add hl,de
-    ld de,PROGEND
+    ld de,VARSZ
+    add hl,de
+    ld a,(LOADFL)
+    or a
+    jr z,sl_typ
+    ld de,LOADTOP
+    jr sl_cmp
+sl_typ:
+    ld de,TYPETOP
+sl_cmp:
     or a
     sbc hl,de
     jr c,sl_room
@@ -1644,6 +3326,7 @@ sl_term:
     add hl,de
     ld (PTOP),hl
     call relink
+    call clr_vars          ; program text changed: vars invalid [10C-4a]
     ret
 sl_delete:
     ld hl,(TMPFR)
@@ -1684,6 +3367,7 @@ sld2_noshift:
     sbc hl,de
     ld (PTOP),hl
     call relink
+    call clr_vars          ; program text changed: vars invalid [10C-4a]
     ret
 
 ; ---------------------------------------------------------------------------
@@ -2169,6 +3853,8 @@ RTAB:
 ; CLOAD body: TAPENM set
 x_cload:
     call rdqname
+    ld a,$01
+    ld (LOADFL),a            ; inserts use LOADTOP while loading [10C-4a]
     ld hl,(CURPTR)
     push hl                  ; cl_detok reuses CURPTR as its insert body
     jp cl_try                ; pointer: restore before es_next [C 2026-11-30]
@@ -2425,7 +4111,9 @@ cl_shown:
     ld (CURPTR),hl
     ld hl,$0000
     ld (GTARG),hl             ; cl_detok used GTARG as its cursor; clear
-    jp es_next               ; it or el_stmt treats it as a pending GOTO
+    xor a                     ; it or el_stmt treats it as a pending GOTO
+    ld (LOADFL),a            ; CLOAD over: typed ceiling applies again
+    jp es_next
 cl_skip:
     ld c,$00                 ; skip to this file's gap, hunt the next
 cl_sk1:
@@ -2521,19 +4209,23 @@ chkch:                       ; A = expected char; Z and advance on match
     ret
 
 clr_vars:
-    ld hl,VARS
+    ld hl,(PTOP)            ; the var table is PTOP..PTOP+VARSZ [10C-4a]
     ld (hl),$00
     inc hl
-    ld de,VARS
+    ld de,(PTOP)
     inc de
-    ld bc,$0033             ; 51 bytes
+    ld bc,VARSZ-1
     ldir
     ret
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
+    xor a
+    ld (LOADFL),a            ; no load in flight after an error [10C-4a]
     ld hl,b_errmsg
     jr b_err_p
 b_om:                        ; ?OM: store or control-stack overflow
+    xor a
+    ld (LOADFL),a
     ld hl,b_ommsg
 b_err_p:
     call PRSTR

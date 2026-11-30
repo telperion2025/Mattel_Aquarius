@@ -19,8 +19,7 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 # decoded into decoded/roms/ by tools/decode_resources.py.  These are
 # the ONLY binaries this repository distributes.
 # Rebuild from source: python3 -m synth.build  (must reproduce these md5s).
-5f523d4e6695bbfb624df9523b088190  decoded/roms/synth.u2
-e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
+866c93e4de58e9b830c8b9a7d03eb77f  decoded/roms/synth.u2e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
 # [C 2026-11-29] Stage 10: the 16 KB product = monitor || language bank
 # [C 2026-11-30] Stage 10C-1: monitor gained the tail GETKEY contract
 # entry and the bank became the expression REPL; synth.u2 and
@@ -32,3 +31,7 @@ e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
 # (stage-then-detok, LOADTOP, REM-tail verbatim); monitor untouched,
 # so only synth16.u2 is re-pinned
 74d3dc097bcabaff5dfee3ba02c4407e  decoded/roms/synth16.u2
+# [C 2026-11-30] Stage 10C-4a: monitor pc_scroll src fixed
+# ($3010/$3410 col 16 -> $3028/$3428 row 1); approved change,
+# so synth.u2 AND synth16.u2 are both re-pinned
+a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2

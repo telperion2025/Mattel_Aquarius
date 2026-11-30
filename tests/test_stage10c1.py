@@ -1,10 +1,13 @@
 """Stage 10C-1 tests: the language-bank expression REPL.
 
 The 16 KB product's language bank ($A000, entered with the monitor's
-CALL A000) is now an interactive expression evaluator with PRINT, LET
-and BYE, 16-bit signed integer arithmetic, 26 variables and error
-recovery.  Grammar and design: synth/basic.asm header and
-docs/aquarius/stage-10.md "10C-1 findings".  [C 2026-11-30]
+CALL A000) is an interactive expression evaluator with PRINT, LET
+and BYE, 26 variables and error recovery.  [C 2026-11-30]
+[10C-4a] Arithmetic is MBF float; the old 16-bit integer
+wrap/truncation pins below were re-pinned to the float semantics
+(7/2 = 3.5, 300*300 = 90000, no mod-2^16 wrap, numbers print with a
+leading space).  Grammar and design: synth/basic.asm header and
+docs/aquarius/stage-10.md "10C-1"/"10C-4a findings".
 
 Media-free: builds the images from source, no ROM/tape files needed.
 
@@ -91,20 +94,20 @@ class ReplCase(unittest.TestCase):
 
     def test_02_signed_arithmetic(self):
         self.assertPrints("PRINT -5", "-5")
-        self.assertPrints("PRINT 7/2", "3")        # truncation toward zero
-        self.assertPrints("PRINT -7/2", "-3")
-        self.assertPrints("PRINT -100/7", "-14")
+        self.assertPrints("PRINT 7/2", "3.5")      # [10C-4a] float divide
+        self.assertPrints("PRINT -7/2", "-3.5")
+        self.assertPrints("PRINT -100/7", "-14.2857")
 
-    def test_03_multiplication_wrap(self):
-        # * wraps mod 2^16 (documented): 300*300 = 90000 -> 24464
-        self.assertPrints("PRINT 300*300", "24464")
+    def test_03_multiplication(self):
+        # [10C-4a] float multiply: no mod-2^16 wrap
+        self.assertPrints("PRINT 300*300", "90000")
         self.assertPrints("PRINT 123*45", "5535")
 
     def test_04_literals(self):
         self.assertPrints("PRINT 32000+767", "32767")
-        # literals are 0..32767; expression overflow wraps mod 2^16
-        self.assertPrints("PRINT 32000+768", "-32768")
-        self.assertPrints("PRINT 32768", "?SYNTAX")  # bad literal
+        # [10C-4a] float values: past-32767 literals and sums are legal
+        self.assertPrints("PRINT 32000+768", "32768")
+        self.assertPrints("PRINT 32768", "32768")
         self.assertPrints("PRINT 2+2", "4")              # still healthy
 
     def test_05_let_and_variables(self):
@@ -126,7 +129,10 @@ class ReplCase(unittest.TestCase):
 
     def test_07_strings_and_separators(self):
         self.assertPrints('PRINT "HI"', "HI")
-        self.assertPrints("PRINT 1+1;2+2", "24")     # no implicit gap
+        # [10C-4a] numbers print with a leading space (MS style), so
+        # adjacent numbers are separated by it; strings are verbatim
+        toks = self.output_tokens("PRINT 1+1;2+2")
+        self.assertEqual(["2", "4"], toks)
         self.assertPrints('PRINT "A";"B"', "AB")    # trailing separator
 
     def test_08_error_recovery(self):
