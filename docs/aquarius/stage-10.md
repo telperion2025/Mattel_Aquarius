@@ -71,8 +71,10 @@ listing) and the S2 BASIC ROM dump itself. So:
   untouched.  The bank now holds the Stage 10C-2 BASIC interpreter
   (`synth/basic.asm`, renamed from `basic_stub.asm` 2026-11-30):
   banner, "]" prompt, the 10C-1 expression REPL plus the program
-  store, line editor, LIST/NEW/RUN, GOTO/IF/FOR/NEXT and ':'
-  statement chaining (see "10C-2 findings").  Emulator support: optional
+  store, line editor, LIST/NEW/RUN, GOTO/IF/FOR/NEXT, ':'
+  statement chaining (see "10C-2 findings"), and token-format
+  CSAVE/CLOAD riding the monitor's own tape byte codec (see
+  "10C-3 findings").  Emulator support: optional
   `lang_rom` (8 KB) on the bus, overriding $A000-$BFFF only when
   mounted (stock expansion-RAM behaviour otherwise); frontend variant
   `synth16` splits the 16 KB file at build/manifest boundaries.
@@ -146,6 +148,13 @@ IF/THEN (number or statements), FOR/NEXT with a 16-byte-frame
 control stack and signed STEP, ':' chains; tests/test_stage10c2.py;
 see "10C-2 design decisions" and "10C-2 findings".)
 10C-3 tape in the token format; oracle round-trip gate.
+(DONE [C 2026-11-30] except the media-gated oracle half: CSAVE/CLOAD
+"NAME" in the bank, token records on the monitor's own byte codec,
+stage-then-detok, LOADTOP, distinct ?OM for store and control-stack
+overflow; tests/test_stage10c3.py (14 tests, media-free); MBF floats
+moved to 10C-4 [C 2026-11-30].  The oracle round-trip gate against
+real-S2 ROM dumps remains open until the media workspace is
+available [TBD].)
 10C-4 Tier 1 completion; magazine-listing gate.
 
 ## 10B-1 findings [C 2026-11-29]
@@ -244,6 +253,122 @@ pre-10B-2 image), so the language bank needs no renumber.  The
 assembler gained 16-bit ADC/SBC HL,rr (ED-prefixed).  The 8 KB
 product sha256 pin moved to the rebuilt image (manifest md5s
 updated; both .b64 products regenerated).
+
+## 10C-3 design decisions [S 2026-11-30, spec before code]
+
+**Tape codec.**  CSAVE/CLOAD ride the monitor's own byte routines
+(wbyte/rbyte/wr_sync/hunt_sync, tail-appended in 10B/Stage 9): the
+build injects their addresses as contract EQUs (unpinned; only their
+existence is validated, since only the monitor side must stay
+byte-stable).  Cassette timings therefore cannot drift between banks.
+
+**File format.**  CSAVE "NAME" writes `[sync 12xFF + 00][name 6][sync]`
+then one record per program line: `[link w][line# w][tokenized body]
+[$00]`, and finally `[tpause][10 x $00]`.  Links live in the
+tokenized address space (the writer emits them via CURLINE like the
+oracle's VCUR); the reader ignores their values.  The end rule is the
+10-zero gap; mid-stream zero runs are at most 2 (body terminator plus
+one), counted in a consecutive-zero counter C preserved across
+inserts via VARID.
+
+**Stage-then-detok.**  The reader stages the RAW tokenized body at
+`[PTOP, PTOP+$3F]` first, then expands ASCII into `[PTOP+$40,
+PTOP+$7F]` with the tape paused mid-byte.  Reason: the detokenizer's
+RTAB walk for one token can exceed a tape bit cell and slip rbyte's
+start bit (observed on late-table tokens).  With staging, the tape
+loop per byte is rbyte + clc + one store, and the detok window is
+never used as the detok INPUT (the stage is) nor as LBUF (LBUF is the
+INPUT LINE the command came from; detoking over it destroyed the
+command text es_next still had to check).
+
+**tpause.**  After each record's terminator the writer idles the tape
+level ~160kT.  The reader's O(store) work (detok + insert + relink)
+runs behind that idle: an insert with no tape idle stalls the reader
+past cell boundaries and slips it into a stable one-cell-behind
+phase.  End-gap zeros with a run count >= 2 must NOT be detokenized
+either (nothing was staged); detoking there reads RAM at PTOP as an
+empty-body record and inserts mid-gap with no idle to hide behind.
+
+**Name handling and merge.**  CLOAD "NAME" hunts the name, skips
+mismatched files by their 10-zero gap, merges records over the
+resident program through the ordinary insert path (replace/delete
+semantics free), and prints "FOUND: NAME" only at cl_done (deferred:
+printing between the name and the second sync slips cell framing,
+the stage-9 lesson).  ?OM is now distinct: the store check on the
+CLOAD path uses LOADTOP (see findings), the control-stack check fires
+at frame 7 of 6, and cl_sto still ?OMs a body whose ASCII expansion
+would overflow the detok window.
+
+## 10C-3 findings [C 2026-11-30]
+
+Eight bugs found and fixed this stage, all verified by rebuild plus
+the round-trip smoke and the 14-test suite:
+
+1. **cl_tmatch destroyed its pointer** loading the loop counter into
+   D = the HIGH byte of the DE keyword pointer; expansions copied RAM
+   garbage of coincidentally right length.  Counter now in L.
+2. **cs_tail's `xor a` was outside the wbyte loop**: wbyte exits with
+   A=$01 (stop-bit leftover clobbers AF per its contract), so
+   end-gap zeros #2-#10 were written as $01.  `xor a` moved inside.
+3. **End-gap continuation**: a staged-body zero with run count c==1
+   is a record terminator (detok + insert); c>=2 must `jp cl_rec`
+   with NO detok (see design: an empty-body insert mid-gap stalls the
+   reader kT and shifts its phase; observed as a $01 storm).
+4. **CURPTR**: cl_detok repurposes the parse cursor, so x_cload saves
+   the post-name input cursor on the machine stack and cl_shown
+   restores it before es_next.
+5. **Detok output window moved off LBUF** to [PTOP+$40, PTOP+$7F];
+   LBUF is the input line.  cl_bend recomputes the body length against
+   the new window; cl_sto overflow now ?OMs instead of ?SYNTAX.
+6. **cl_stage0 NUL-fills (GTARG)** before branching: the tape zero
+   terminator is not itself staged, and stale nonzero bytes from
+   earlier detok windows follow the staged body (record 50's body ran
+   on into stale RAM).
+7. **Stray ?SYNTAX after "FOUND:"**: after a direct command returns,
+   el_stmt reads GTARG as a pending direct GOTO and calls find_line,
+   which misses and errors.  csv_tok counted tokenized bytes into
+   GTARG and cl_detok used GTARG as its cursor, so BOTH tape commands
+   left it nonzero.  cs_tail and cl_shown now zero GTARG before
+   `jp es_next`.  Lesson: the 10C-2 top-level commands never es_next
+   from the direct loop; the es_next-into-dispatcher contract is wrong
+   for direct commands.
+8. **REM tail**: csv_tok tokenized keywords after REM while the 10A-1
+   oracle tokenizer (and our own detokenizer) store the tail
+   verbatim.  csv_tok now stops keyword matching at token $8e and
+   copies the tail verbatim.
+
+**The stack-collision bug (the big one).**  A 40-record crafted load
+silently degenerated into an endless hunt after record 26, with no
+error printed.  Mechanism: the CLOAD reader's call chain
+(x_cload -> cl chain -> monitor rbyte/readbit pushes) floors the
+machine stack near $3FCE, and every record expands through the stage
+window [PTOP, PTOP+$3F] and the detok window [PTOP+$40, PTOP+$7F].
+Once PTOP passes ~$3F65 those windows rise into the LIVE stack and
+cl_sto's writes overwrite return addresses mid-record (record 26
+survived by one byte; record 27's detok restarted endlessly after 7
+stores).  The store-full guard PTOP+NEED <= PROGEND was necessary but
+not sufficient on this path.  Fix: LOADTOP $3F00, a CLOAD-specific
+ceiling checked at each record terminator (cl_chk) before detok, so
+the highest window (LOADTOP + insert + $7F) stays clear of the stack
+floor with ~$40 slack for intra-frame readbit pushes.  Typed-line
+entry keeps the full range to PROGEND (its stack floor is ~$3FDE).
+Lesson: RAM-window scratch buffers must be re-audited against the
+SP floor of the DEEPEST call chain that uses them, not just against
+static RAM boundaries.
+
+**Harness gotchas.**  recorded_pulses() must extend a 0-duration
+trailing pulse to one frame (playback tick() skips it, merging the
+final two low halves and shifting the reader's bit phase one cell).
+Crafted multi-record tapes need a real tpause (~160kT at the
+stop-bit level 1) after EACH record: an edge-waiting reader cannot
+resync inside an ACTIVE zero-byte run, it edge-locks mid-cell and
+stays one cell behind; and a crafted $00 link-lo feeds the
+consecutive-zero counter, so the record's own terminator arrives
+with c>1 and is treated as end-gap (links must be cumulative
+tokenized addresses, i.e. nonzero).  parse_file_block cuts data at
+the first 10-zero run, which starts one byte early (the last body
+terminator begins the gap run): data == expected[:-1].  The
+10C-3 suite header documents all of these for future tests.
 
 ## 10C-2 design decisions [S 2026-11-30, spec before code]
 

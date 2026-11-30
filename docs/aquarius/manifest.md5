@@ -28,4 +28,7 @@ e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
 # [C 2026-11-30] Stage 10C-2: the bank became the program-store BASIC
 # (line editor, LIST/NEW/RUN, GOTO/IF/FOR/NEXT); monitor untouched,
 # so only synth16.u2 is re-pinned
-b40541f5bbcf4cfd6cd12ac1c010f881  decoded/roms/synth16.u2
+# [C 2026-11-30] Stage 10C-3: the bank gained token-format CSAVE/CLOAD
+# (stage-then-detok, LOADTOP, REM-tail verbatim); monitor untouched,
+# so only synth16.u2 is re-pinned
+74d3dc097bcabaff5dfee3ba02c4407e  decoded/roms/synth16.u2
