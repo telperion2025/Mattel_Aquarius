@@ -93,6 +93,19 @@ CSBASE  EQU $3A90
 CSLIMIT EQU $3B00
 PROG    EQU $3B00
 PROGEND EQU $3FE0
+; LOADTOP: CLOAD-specific store ceiling.  The reader's call chain
+; (x_cload -> cl chain -> rbyte/readbit pushes) floors the machine
+; stack near $3FCE, and every record expands through the stage window
+; [PTOP, PTOP+$3F] and the detok window [PTOP+$40, PTOP+$7F].  Once
+; PTOP passes LOADTOP those windows rise into the live stack and the
+; detok's cl_sto writes overwrite return addresses mid-record: the
+; load degenerates into a silent hunt (observed at record 27 of a
+; 40-record load, 2026-11-30).  $3F00 keeps the highest window
+; ($3F00 + insert + $7F) clear of the stack floor with ~$40 of slack
+; for intra-frame readbit pushes.  Typed-line entry keeps the full
+; range to PROGEND: its stack floor is ~$3FDE, and its insert writes
+; never come within a record window of SP.  [C 2026-11-30]
+LOADTOP EQU $3F00
 FRAMESZ EQU $10
 ; TAPENM: 6-byte tape file name, $00-padded.  Aliases the monitor's
 ; TAPENAME at $38C0 (base RAM below the program store): the monitor
@@ -2240,13 +2253,24 @@ cl_stage0:
     ld (hl),$00              ; terminate the stage: the zero itself is
     ld a,c                   ; not staged, and stale nonzero bytes from
     cp $02                   ; earlier detok windows follow the body
-    jr c,cl_detok           ; c==1: first zero after a body = terminator
+    jr c,cl_chk             ; c==1: first zero after a body = terminator
     jp cl_rec               ; c>=2: end-gap run.  Nothing was staged, so
     nop                     ; detoking here would read RAM at PTOP as an
     nop                     ; empty-body record, and its O(store) insert,
     nop                     ; with no tape idle to hide behind, would
     nop                     ; stall the reader mid-gap and shift its bit
     nop                     ; phase.  Count and keep reading.  [C 2026-11-30]
+cl_chk:
+    ; a real record is about to be detokenized and inserted: the
+    ; stage and detok windows must stay below the CLOAD reader's
+    ; stack floor (see LOADTOP).  PROGEND alone is not a safe limit
+    ; on this path.  [C 2026-11-30]
+    ld hl,(PTOP)
+    ld de,LOADTOP
+    or a
+    sbc hl,de
+    jp c,cl_detok           ; PTOP < LOADTOP: windows stay clear of SP
+    jp b_om                 ; store would collide with the reader stack
 cl_detok:
     ; expand the staged body above PTOP, NOT into LBUF: LBUF is the
     ; input line the command came from, and detoking over it would

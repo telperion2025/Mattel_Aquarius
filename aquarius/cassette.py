@@ -286,6 +286,12 @@ class TapeDeck:
         for i, (t, lv) in enumerate(self._events):
             end = self._events[i + 1][0] if i + 1 < len(self._events) else t
             out.append((end - t, lv))
+        # [C 2026-11-30, 10C-3] a 0-duration trailing pulse is skipped by
+        # playback tick(), which merges the final two low halves and
+        # shifts the reader's bit phase by one cell.  Extend it to one
+        # frame's worth of its level so the last half-cycle is real.
+        if out and out[-1][0] == 0:
+            out[-1] = (59998, out[-1][1])
         for _ in range(end_zeros):
             out.extend(byte_frame(0x00))
         return out
