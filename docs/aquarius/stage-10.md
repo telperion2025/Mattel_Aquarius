@@ -254,6 +254,78 @@ assembler gained 16-bit ADC/SBC HL,rr (ED-prefixed).  The 8 KB
 product sha256 pin moved to the rebuilt image (manifest md5s
 updated; both .b64 products regenerated).
 
+## 10C-4 design decisions [S 2026-11-30, spec before code]
+
+10C-4 completes Tier 1 on top of the 10C-3 bank.  Sub-stage ladder
+(each sub-stage ships green with its own commit):
+
+**10C-4a: MBF float core.**  The numeric type of the whole
+interpreter becomes the 4-byte Microsoft Binary Format single, built
+from the published format description (clean-room, no ROM code
+transcribed; the arithmetic algorithms are ours).  Representation:
+`[exponent][m0][m1][m2|sign]` in RAM, exponent = excess-128, sign =
+bit 7 of the third mantissa byte, mantissa = 23 stored bits with an
+implicit leading 1 at the 0.5 weight, normalized 0.5 <= m < 1;
+exponent 0 = exact zero.  (1.0 = 81 00 00 00, -2 = 82 00 00 80.)
+Numeric literals accept an optional decimal part.  The evaluator's
+value-in-HL convention becomes value-in-FACC (4 bytes of bank RAM),
+with partial results pushed as two machine words, preserving the
+recursive-descent shape.  Vars move OUT of the fixed $3A10 slot to a
+fixed 104-byte table directly above PTOP (MS var-area doctrine):
+the program text now owns PROG..PTOP, vars PTOP..PTOP+$68.  Any
+program-text change (store, replace, delete, CLOAD insert) and RUN
+and NEW clear the var table (documented divergence from MS, which
+relocates it: acceptable for Tier 1, revisited with strings/arrays
+in 10C-4e).  FOR/NEXT frames keep the lazy pointer design (limit@
+and step@ point into the record text and re-evaluate per NEXT, now
+as floats), so the 16-byte frame and the 6-frame depth are
+unchanged.  Relations compare floats; IF/THEN tests nonzero; line
+numbers, PEEK/POKE addresses and FOR indices convert MBF -> integer
+where required.  PRINT formats MS-style: leading space for
+non-negative, integers without a decimal point, up to 6 significant
+digits, trailing zeros trimmed; values >= 1e8 or < 1e-2 (nonzero)
+print in E+nn form [TBD: exact Aquarius digit count vs oracle, pin
+when media available].  Division by zero is ?SYNTAX for now [TBD:
+MS reports Division by zero error; revisit with error codes].
+Overflow (exponent > 127 after biasing... i.e. raw exponent $FF) is
+?SYNTAX [TBD: proper Overflow error message later].
+
+**10C-4b: numeric functions + operators [TBD].**  INT, ABS, SGN,
+RND (deterministic seeded PRNG, seed via RND(x) [TBD: exact MS RND
+algorithm is format-visible behaviour... ours documents its own
+sequence]), SQR (Newton), `^` (exp2/log2 or repeated multiply for
+integer exponents [TBD]), AND/OR/NOT as 16-bit integer ops on the
+float's integer conversion (MS 16-bit boolean doctrine).
+
+**10C-4c: flow + machine statements [TBD].**  GOSUB/RETURN (return
+address stack reusing the control-stack area with a distinct frame
+tag, depth shared with FOR [TBD: exact sharing rule]), END, STOP
+(prints Break + line), CONT [TBD: needs a stopped-state flag], CLEAR,
+POKE/PEEK (integer contexts of the float engine).
+
+**10C-4d: interactive + table data [TBD].**  INPUT (prompt "? ",
+comma-separated list, string targets legal once 10C-4e lands),
+READ/DATA/RESTORE (DATA scanned from the tokenized records at RUN
+time, a DATPTR cursor into program text).
+
+**10C-4e: strings + arrays [TBD].**  String vars A$..Z$ as
+length+pointer descriptors above the var table, string space at the
+top of the store area (grow-down from PROGEND or a string pointer
+[TBD]); concatenation with the allocator moved above; LEN/VAL/ASC/
+CHR$/STR$/LEFT$/RIGHT$/MID$, INKEY$ (b_getkey contract); DIM 1-D/2-D
+float (and string) arrays above the var table with a descriptor
+walk [TBD: exact layout].  This sub-stage re-opens the var-area
+design from 10C-4a.
+
+**10C-4f: gates [TBD].**  Three period magazine listings typed in
+and RUN; the oracle round-trip gate from 10C-3's open item; error
+message fidelity pass (?SYNTAX/?OM/error strings vs the S2 oracle).
+
+House notes: the stage runs under the regular-commit policy
+(Andrew, 2026-11-30): every green verified sub-stage is pushed
+immediately, and every in-progress file is mirrored to the
+aquarius-emulator knowledge .wip backups after each edit.
+
 ## 10C-3 design decisions [S 2026-11-30, spec before code]
 
 **Tape codec.**  CSAVE/CLOAD ride the monitor's own byte routines
