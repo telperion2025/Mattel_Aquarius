@@ -203,6 +203,11 @@ Delivered as specified, with these concrete results and deviations:
 
 - `synth/asm.py` two-pass assembler and `synth/rom_synth.asm` (monitor:
   VER, HELP, CLS, PEEK, POKE, MEM, CALL, SAVE, LOAD), `synth/chargen.py`
+  .  [C 2026-11-30, Stage 10B-2] the command set grew by BLOAD addr
+  len (raw code-tape block load, TOSEC framing) and CALL gained an
+  optional stack-pointer argument; boot now probes for a 16K+ RAM
+  pack and raises SP to $7FE0.  All new code is appended at the image
+  tail: PUTC $0286 / PRSTR $0311 / NEWLINE $0301 are unchanged.
   (own 5x7 font $20-$7F, quadrant blocks $80-$BF, dither $C0-$FF),
   `synth/build.py` (deterministic; `python3 -m synth.build`).
 - Images: `synth/dist/synth.u2` (8192 B, sha256

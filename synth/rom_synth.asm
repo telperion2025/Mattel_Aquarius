@@ -66,7 +66,9 @@ DATALEN EQU $0400
 ; ---------------------------------------------------------------------------
 reset:
     di                      ; no interrupt handler exists; never re-enabled
-    ld sp,$3fe0             ; stack at top of RAM, grows down
+    call rst_sp             ; pick SP by RAM size (same 3 bytes as the old
+                            ; 'ld sp,$3fe0'; the tail routine keeps every
+                            ; pre-existing address stable) [C 2026-11-30]
     xor a
     out ($ff),a             ; software-lock XOR pattern 0 (lock value 0)
     call cls
@@ -158,7 +160,10 @@ doline:
     jp z,do_save
     cp 'L'
     jp z,do_load
-    jp badcmd
+    jp doli2              ; second-stage dispatch, appended at the image
+                          ; tail: keeps every pre-existing address (the
+                          ; inter-bank contract: PUTC/PRSTR/NEWLINE)
+                          ; stable [C 2026-11-30, Stage 10B-2]
 
 do_c:
     inc hl                  ; second letter
@@ -167,7 +172,7 @@ do_c:
     cp 'L'
     jr z,dc_cls             ; CL... (CLS); CALL starts CA, not CL
     cp 'A'
-    jp z,dc_call
+    jp z,dc_call2
     jp badcmd
 dc_cls:
     inc hl                  ; third letter, no inc of its own here [C]
@@ -234,9 +239,13 @@ do_mem:
     ret
 
 dc_call:
+    ; superseded by dc_call2 (appended at the image tail) [C 2026-11-30];
+    ; these bytes stay so no later address moves: the inter-bank
+    ; contract pins PUTC $0286 / PRSTR $0311 / NEWLINE $0301.
     inc hl
     call rdhex4
     jp (hl)                 ; the callee's RET returns into the monitor
+
 
 ; ---------------------------------------------------------------------------
 ; SAVE "NAME" -- write name + 1 KB payload from DATAST to tape
@@ -344,6 +353,16 @@ dld_shown:
     call newline
     ret
 
+; ---------------------------------------------------------------------------
+; BLOAD addr len -- load a raw machine-code block from the tape to addr.
+; [S 2026-11-30, Stage 10B-2] Reads the Add On Electronics code-tape
+; framing pinned in 10B-1: [sync][6-byte name][NO second sync][raw data].
+; The name is read but NOT compared: the two-tape code blocks are all
+; named "######", and any 6-byte name is accepted.  The five $00 bytes
+; that follow the name are part of the data stream and land at addr,
+; exactly as the real ROM's CLOAD* fill writes them (verified 10B-1:
+; fill starts at array-base+7, entry = base+7 runs five NOPs into the
+; code).  Termination is by the given length, not the 10-zero rule.
 badcmd:
     ld hl,errmsg
     call prstr
@@ -923,7 +942,8 @@ banner3:
 vermsg:
     db "SYNTH ROM 1.0 2026-11-29",$0a,$00
 helpmsg:
-    db "CLS VER HELP PEEK POKE",$0a,"MEM CALL SAVE LOAD",$0a,$00
+    db "CLS VER HELP PEEK POKE",$0a,"MEM CALL SAVE LOAD",$0a
+    db "BLOAD addr len",$0a,"CALL addr [sp]",$0a,$00
 errmsg:
     db "?SYNTAX",$0a,$00
 pstr:
@@ -934,3 +954,110 @@ foundmsg:
     db "FOUND: ",$00
 savedmsg:
     db "SAVED.",$0a,$00
+
+; ===========================================================================
+; Stage 10B-2 additions [S 2026-11-30].  All new code is appended at the
+; image tail: the language-bank contract pins PUTC $0286 / PRSTR $0311 /
+; NEWLINE $0301 by address, so no earlier byte may move.  doline reaches
+; doli2 through its tail jp.
+; ===========================================================================
+
+; second-stage command dispatch (letters after 'L')
+doli2:
+    ld a,(LINEBUF)
+    call upr
+    cp 'B'
+    jp z,do_bload
+    jp badcmd
+
+; BLOAD addr len -- load a raw machine-code block from the tape to addr.
+; Reads the Add On Electronics code-tape framing pinned in 10B-1:
+; [sync][6-byte name][NO second sync][raw data].  The name is read but
+; NOT compared: the two-tape code blocks are all named "######", and
+; any 6-byte name is accepted.  The five $00 bytes that follow the name
+; are part of the data stream and land at addr, exactly as the real
+; ROM's CLOAD* fill writes them (verified 10B-1: the fill starts at
+; array-base+7 and the entry at base+7 runs five NOPs into the code).
+; Termination is by the given length, not the 10-zero rule.
+do_bload:
+    inc hl
+    call rdhex4             ; HL = target address, DE = parse cursor
+    push hl
+    ex de,hl                ; HL = parse cursor again
+    call rdhex4             ; HL = byte length
+    push hl
+    ld hl,loadmsg
+    call prstr              ; prstr clobbers HL/BC: target+length are on the stack [C]
+    call hunt_sync
+    ld b,$06
+dbl_name:
+    push bc
+    call rbyte
+    pop bc
+    djnz dbl_name
+    pop bc                  ; BC = length
+    pop hl                  ; HL = target
+dbl_data:
+    push bc
+    push hl
+    call rbyte
+    ld e,a                  ; stash the loaded byte: the pop pair must not lose it [C]
+    pop hl
+    pop bc
+    ld a,e
+    ld (hl),a
+    inc hl
+    dec bc
+    ld a,b
+    or c
+    jr nz,dbl_data
+    ld hl,foundmsg
+    call prstr
+    call newline
+    ret
+
+; CALL addr [sp] -- jump to addr; with the optional second argument the
+; stack pointer is set first.  Large ML programs (e.g. tape-loaded
+; games) keep their code well above $3FE0 and need SP above it; the
+; monitor's own SP is unusable for them.
+dc_call2:
+    inc hl
+    call rdhex4             ; HL = target address, DE = parse cursor
+    push hl                 ; target: rdhex4 destroys BC (ld b,$04) [C]
+    ; second argument only if the cursor is still inside the typed line
+    ; (BUFLEN guard: stale bytes from a previous longer command are
+    ; never parsed [C])
+    ld a,(BUFLEN)
+    ld c,a
+    ld b,$00
+    ld hl,LINEBUF
+    add hl,bc               ; HL = end of the typed line (exclusive)
+    dec hl                  ; end-1: cursor >= end means no argument
+    or a
+    sbc hl,de               ; carry: end-1 < cursor -> nothing typed there
+    jr c,dcc_go
+    ex de,hl                ; HL = parse cursor
+    call rdhex4             ; HL = stack pointer value, DE clobbered
+    pop de                  ; DE = target (off the old stack, balanced)
+    ld sp,hl                ; SP = value: the callee does not return here
+    ex de,hl                ; HL = target
+    jp (hl)
+dcc_go:
+    pop hl
+    jp (hl)                 ; the callee's RET returns into the monitor
+
+; rst_sp -- boot stack selection.  Raise the stack above any tape-loaded
+; program when a 16K+ RAM pack is present: the Add On Electronics code
+; tapes fill $396B-$4DDB, which covers $3FE0, so BLOAD into that range
+; would clobber the monitor stack (verified 2026-11-30).  An undecoded
+; expansion window ignores writes and reads $FF, so a write/read probe
+; at $6000 detects the pack.  [S 2026-11-30, Stage 10B-2]
+rst_sp:
+    ld sp,$3fe0             ; stack at top of the base 4K, grows down
+    ld a,$aa
+    ld ($6000),a
+    ld a,($6000)
+    cp $aa
+    ret nz
+    ld sp,$7fe0             ; top of the 16K pack window ($4000-$7FFF)
+    ret
