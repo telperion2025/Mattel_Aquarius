@@ -35,3 +35,7 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 # ($3010/$3410 col 16 -> $3028/$3428 row 1); approved change,
 # so synth.u2 AND synth16.u2 are both re-pinned
 a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2
+# [C 2026-11-30] Stage 10C-4b: the bank gained INT/ABS/SGN/RND/SQR/^
+# and the AND/OR/NOT boolean layers; monitor untouched, so only
+# synth16.u2 is re-pinned
+9ddb1b89a0c69a65f68290b9aa1d2c71  decoded/roms/synth16.u2
