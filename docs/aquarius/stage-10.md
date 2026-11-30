@@ -68,10 +68,11 @@ listing) and the S2 BASIC ROM dump itself. So:
   `CALL A000`.  This avoids the ROM-size collision entirely (the real
   ROM area is 8 KB and $3000+ must stay RAM for the program text), uses
   only a real Aquarius window, and leaves the $C000 cartridge slot
-  untouched.  The bank now holds the Stage 10C-1 expression REPL
+  untouched.  The bank now holds the Stage 10C-2 BASIC interpreter
   (`synth/basic.asm`, renamed from `basic_stub.asm` 2026-11-30):
-  banner, "]" prompt, PRINT/LET/BYE, and return to the monitor on
-  BYE (see "10C-1 findings").  Emulator support: optional
+  banner, "]" prompt, the 10C-1 expression REPL plus the program
+  store, line editor, LIST/NEW/RUN, GOTO/IF/FOR/NEXT and ':'
+  statement chaining (see "10C-2 findings").  Emulator support: optional
   `lang_rom` (8 KB) on the bus, overriding $A000-$BFFF only when
   mounted (stock expansion-RAM behaviour otherwise); frontend variant
   `synth16` splits the 16 KB file at build/manifest boundaries.
@@ -139,6 +140,11 @@ REPL with PRINT/LET/BYE, signed 16-bit integers, 26 variables and
 ?SYNTAX error recovery; tests/test_stage10c1.py; see "10C-1
 findings".)
 10C-2 control flow (GOTO/IF/FOR), line editor, LIST/NEW/RUN.
+(DONE [C 2026-11-30]: MS-shaped sorted records with links, replace/
+delete by renumbering, LIST/NEW/RUN, direct + in-program GOTO,
+IF/THEN (number or statements), FOR/NEXT with a 16-byte-frame
+control stack and signed STEP, ':' chains; tests/test_stage10c2.py;
+see "10C-2 design decisions" and "10C-2 findings".)
 10C-3 tape in the token format; oracle round-trip gate.
 10C-4 Tier 1 completion; magazine-listing gate.
 
@@ -238,6 +244,96 @@ pre-10B-2 image), so the language bank needs no renumber.  The
 assembler gained 16-bit ADC/SBC HL,rr (ED-prefixed).  The 8 KB
 product sha256 pin moved to the rebuilt image (manifest md5s
 updated; both .b64 products regenerated).
+
+## 10C-2 design decisions [S 2026-11-30, spec before code]
+
+**Program store.**  MS-format-shaped records `[link w][line# w][ASCII
+body][$00]` at PROG $3B00..$3FDF; PTOP tracks the end.  Records are
+physically sorted by line number; links are absolute next-record
+addresses, $0000 on the last record.  Insert/replace/delete shift the
+tail with LDIR/LDDR and relink by walking PTOP (a link is a hint;
+the walk terminates on PTOP, not on $0000).  Replace = delete +
+insert; a bare line number deletes.  Overflow of the store (and of
+the control stack) reports ?SYNTAX for now; a distinct ?OM error is
+[TBD 10C-3].
+
+**Line entry.**  A leading number stores the line; NEW clears the
+program, variables and FOR frames; LIST prints "line# body".  A line
+without a number executes immediately.  A direct GOTO (and IF ...
+THEN number typed directly) runs from the target to the end of the
+program; inside RUN, GOTO sets a pending target (GTARG) that the run
+loop resolves, so a missing target errors cleanly (?SYNTAX) and
+errors unwind via ERRSP to the prompt with the program kept.
+
+**Executor.**  One statement dispatcher (es_top) serves direct and
+RUN lines; ':' chains statements; anything but ':' or end-of-line
+after a statement is ?SYNTAX.  The run loop processes a record, THEN
+follows its link, and advances by re-reading the link from CURLINE
+so a FOR-restart (which rewinds CURLINE) is honoured.  IF evaluates
+`expr [relop expr]` (relops < > <= >= <> =; true = -1) and either
+GOTOs (THEN number), executes the rest of the line (THEN
+statements), or skips to end-of-line when false.
+
+**FOR/NEXT.**  16-byte frames on a control stack at CSBASE $3A90
+(7 deep): varid, current record, restart cursor (the text position
+after the FOR header), limit, step.  NEXT [var] searches top-down,
+pops the frames above a match, adds the signed step and signed-
+compares against the limit (continue iff var and limit straddle
+correctly for the step's sign).  A restart jumps straight back into
+the statement dispatcher with the frame's record and cursor, so the
+loop body need not be re-tokenized or re-searched.
+
+## 10C-2 findings [C 2026-11-30]
+
+The interpreter was written, then debugged against the emulator with
+a bus-write tracer plus a pc-window symbolicator (both throwaway
+harnesses; the technique from 10C-1's direct-invoke work paid off
+again).  Bugs found and fixed, in order:
+
+1. relink originally walked BY LINKS and treated the $0000 placeholder
+   as the end marker, mangling the last record's link; rewritten to
+   walk by PTOP and write $0000 only on the record whose successor
+   reaches PTOP.  Its bounds check also clobbered DE (the link-field
+   address) mid-iteration; the link address now lives on the stack
+   across the check.
+2. The run loop and LIST tested link == $0000 BEFORE processing the
+   record, so the last program line never executed or printed.  Both
+   now process first and follow the link after.
+3. The delete-shift LDDR destination was computed wrong (reclen -
+   srcend, then a bogus negate).  LDDR copies (HL) -> (DE): HL must
+   be the SRC end, DE the DST end.  The correct dst end is
+   srcend - reclen, computed as sbc + neghl + ex de,hl.
+4. The insert-shift LDDR used a double `ex de,hl` that destroyed the
+   saved src end (after `add hl,de`, DE held NEED, not the src end),
+   so the copy read from ~$0015 and trashed the whole workspace.
+   One `ex de,hl` after computing the dst end keeps HL = src end.
+5. store_line wrote the record's NUL terminator through (HL) after
+   the body LDIR -- but HL ends at the SOURCE (the line buffer), not
+   the destination.  The terminator is now written through DE (which
+   LDIR leaves at the destination either way).  Until this fix, stale
+   bytes silently extended every stored body and misaligned all
+   following records.
+6. find_line's walk branches were inverted (C means target <
+   lineno, which is "missing", not "keep walking"); scmp's contract
+   is C = HL < DE, Z = equal.
+7. GOTO parsed its target without skipping the space after the
+   keyword; f_num does not skip spaces itself, so every `GOTO n`
+   errored.
+8. The relation cursor handling left the parse cursor ON the relop
+   (`dec hl` before the store), so the right operand parsed the
+   relop character itself.
+9. NEXT kept the step's sign in flags across a `pop af` that
+   restored the compare's flags, so every positive-step loop took
+   the negative-step branch after one iteration.  The step is now
+   loaded into BC before the compare; BIT preserves carry, so one
+   `bit 7,b` after scmp suffices.
+10. RUN after NEW executed ghost records: NEW only moves PTOP, and
+    the run loop walks links without consulting PTOP.  RUN now
+    returns immediately on an empty store (PTOP == PROG).
+
+State after 10C-2: 265 tests (238 suite incl. 58 media skips + 9 10C-1
++ 18 10C-2).  The monitor is untouched this stage, so the 8 KB
+product pin and synth.u2 md5 are unchanged; synth16.u2 re-pinned.
 
 ## 10C-1 findings [C 2026-11-30]
 
