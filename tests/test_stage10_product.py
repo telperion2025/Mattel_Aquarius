@@ -45,8 +45,8 @@ class TestBuild(unittest.TestCase):
         # byte-identical guarantee: the 8 KB product must not drift
         img = build()
         self.assertEqual(hashlib.sha256(img["rom"]).hexdigest(),
-                         "106d5d259c3cd2a11edb23063ec0caaa43a07ebfa"
-                         "0cd9f02ca924e8c31883a5e")
+                         "87f56cc18b36cff6824d08c74e66f8dcd1dd0f54"
+                         "835f0844255d18001eee2319")
 
     def test_rom16_is_monitor_plus_bank(self):
         img = build()
@@ -63,13 +63,14 @@ class TestLanguageBank(unittest.TestCase):
         self.m.run(30)
 
     def test_bank_mapped(self):
-        self.assertEqual(self.m.bus.read(LANG_BASE), 0x21)   # ld hl,nn
-        self.assertNotEqual(self.m.bus.read(LANG_BASE + 1), 0x00)
+        # [C 2026-11-30] 10C-1: bank entry is ld (RETSP),sp = ED 73
+        self.assertEqual(self.m.bus.read(LANG_BASE), 0xED)
+        self.assertEqual(self.m.bus.read(LANG_BASE + 1), 0x73)
         self.assertEqual(self.m.bus.read(LANG_BASE + LANG_SIZE - 1), 0x00)
 
     def test_bank_read_only(self):
         self.m.bus.write(LANG_BASE, 0x42)
-        self.assertEqual(self.m.bus.read(LANG_BASE), 0x21)
+        self.assertEqual(self.m.bus.read(LANG_BASE), 0xED)
 
     def test_open_bus_without_bank(self):
         bus = AquariusBus(b"\x00" * 8192, b"\x00" * 2048)
@@ -83,13 +84,21 @@ class TestLanguageBank(unittest.TestCase):
         self.assertEqual(m.bus.read(0x5000), 0x5A)
 
     def test_call_enters_and_returns(self):
+        # [C 2026-11-30, Stage 10C-1] the stub is now the 10C-1
+        # expression REPL: banner, "]" prompt, BYE returns to monitor
         for ch in "CALL A000":
             type_key(self.m, ch)
         type_key(self.m, "\r")
         self.m.run(80)
         text = self.m.bus.screen_text().decode("latin1")
         self.assertIn("SYNTH BASIC 0.1", text)
-        self.assertIn("RETURNING TO MONITOR", text)
+        self.assertIn("] ", text)
+        for ch in "BYE":
+            type_key(self.m, ch)
+        type_key(self.m, "\r")
+        self.m.run(80)
+        text = self.m.bus.screen_text().decode("latin1")
+        self.assertIn("BYE", text)
         # back at the monitor prompt
         self.assertIn("> ", text)
 

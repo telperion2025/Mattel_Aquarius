@@ -1061,3 +1061,10 @@ rst_sp:
     ret nz
     ld sp,$7fe0             ; top of the 16K pack window ($4000-$7FFF)
     ret
+
+; GETKEY -- contract entry for the language bank (Stage 10C): one
+; keyboard scan, A = key char or 0.  The bank builds line input on
+; top of this poll.  [S 2026-11-30, Stage 10C-1]
+b_getkey:
+    call getkey
+    ret
