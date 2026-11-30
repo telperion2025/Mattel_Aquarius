@@ -491,6 +491,15 @@ def _enc(op: str, operands: List[str], labels: Dict[str, int], pc: int,
                 raise AsmError("%s: add hl supports bc/de/hl/sp" % ctx)
             E(0x09 + 0x10 * _REG16.index(s))
             return
+        # 16-bit ADC/SBC HL,rr (ED-prefixed) [S 2026-11-30, Stage 10B-2]
+        if op in ("adc", "sbc") and n == 2 and \
+                operands[0].strip().lower() == "hl":
+            s = operands[1].strip().lower()
+            if s not in _REG16:
+                raise AsmError("%s: %s hl supports bc/de/hl/sp" % (ctx, op))
+            E(0xED)
+            E((0x4A if op == "adc" else 0x42) + 0x10 * _REG16.index(s))
+            return
         if n == 2 and operands[0].strip().lower() == "a":
             operands = [operands[1]]
             n = 1

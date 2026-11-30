@@ -129,6 +129,9 @@ entry gets a probe line).
 (DONE [C 2026-11-29], see "10B-1 findings"; done against the real S2
 ROM, tests in tests/test_stage10_tapes.py.)
 10B-2 monitor BLOAD/CALL; one title boots.
+(DONE [C 2026-11-30]: BLOAD + CALL [sp] in the Stage 9 monitor;
+N-Vaders boots from the synthetic ROM, tests/test_stage10b2.py;
+see "10B-2 findings".)
 10C-1 expression evaluator + PRINT/LET in the extended ROM.
 10C-2 control flow (GOTO/IF/FOR), line editor, LIST/NEW/RUN.
 10C-3 tape in the token format; oracle round-trip gate.
@@ -180,6 +183,56 @@ CLOAD*A the code tape, X=USR(0)) boots N-Vaders to its title screen
 ("N-VADERS", ". 1983 ADD ON ELECTRONICS LTD") through the real S2
 ROM. Stage 10B gate 5 is met on the real-ROM side; the synthetic-ROM
 side (our monitor BLOAD/CALL) remains for 10B-2.
+
+## 10B-2 findings [C 2026-11-30]
+
+Gate 5 is now met on BOTH sides: N-Vaders loads and launches from the
+real S2 ROM (10B-1) and from the Stage 9 synthetic monitor (10B-2,
+tests/test_stage10b2.py).  The monitor gained two commands; both are
+specified, dated [S 2026-11-30], in synth/rom_synth.asm.
+
+**BLOAD addr len** reads the Add On Electronics code-tape framing
+pinned in 10B-1: [sync][6-byte name][NO second sync][raw data].  The
+name is read but not compared (the code blocks are all named
+"######"); everything after the name lands at addr -- the five $00
+framing bytes included, exactly as the real ROM's CLOAD* fill writes
+them from array-base+7 -- and the read stops at the given length, not
+the 10-zero rule.  No padding is needed for the N-Vaders tape: the
+stream after the name holds 5+5230 bytes, and the bound is 5220.
+
+**CALL addr [sp]** jumps to addr, optionally setting SP first.  The
+game code covers $396B-$4DDB, which includes the monitor's old stack
+at $3FE0: without the SP argument the game's pushes corrupt its own
+code (verified: the crash NOP-slides back into the monitor and
+re-runs the previous command from a stale line buffer).  The optional
+argument is guarded by BUFLEN so stale bytes from a previous longer
+command are never parsed.
+
+**The monitor's boot stack is now pack-aware.**  A write/read probe at
+$6000 (an undecoded expansion window ignores writes and reads $FF)
+detects a 16K+ RAM pack and raises the monitor's own SP from $3FE0 to
+$7FE0, above any tape-loaded program.  Without this, BLOAD into the
+game range clobbers the monitor's return address mid-read: the load
+succeeds, but the RET lands in garbage and the prompt never returns.
+
+**The preamble is monitor-side.**  On the real machine CLOAD + DIM
+create the workspace the game bootstrap dereferences; under the
+monitor it is reproduced with POKE (values pinned against the
+real-ROM chain, 2026-11-30): $38D8/$38D9 = $3964 (array base), and the
+array header at $3964 = 41 00 67 14 01 19 05 (name, byte size
+$1467 = 5220+3, one dimension, 1305 elements).  The bootstrap reads
+its LDIR length from $3966/$3967, scans to the first non-zero byte
+from $39AB, and copies $1424 bytes to $39B0; entry at $396B runs five
+NOPs into the code.  Chain: POKE preamble, BLOAD 396B 1464,
+CALL 396B 7FE0 -> title screen, pc in the game.
+
+**Inter-bank contract preserved.**  All 10B-2 monitor code is
+appended at the image tail; PUTC $0286 / PRSTR $0311 / NEWLINE $0301
+are byte-identical at their pinned addresses (verified against the
+pre-10B-2 image), so the language bank needs no renumber.  The
+assembler gained 16-bit ADC/SBC HL,rr (ED-prefixed).  The 8 KB
+product sha256 pin moved to the rebuilt image (manifest md5s
+updated; both .b64 products regenerated).
 
 ## Open issues
 

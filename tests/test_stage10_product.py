@@ -45,8 +45,8 @@ class TestBuild(unittest.TestCase):
         # byte-identical guarantee: the 8 KB product must not drift
         img = build()
         self.assertEqual(hashlib.sha256(img["rom"]).hexdigest(),
-                         "112eefc3916740be8af75f050711a2b24b2bdfb8cb"
-                         "03247c1b3229e8aabf23ef")
+                         "106d5d259c3cd2a11edb23063ec0caaa43a07ebfa"
+                         "0cd9f02ca924e8c31883a5e")
 
     def test_rom16_is_monitor_plus_bank(self):
         img = build()
