@@ -48,3 +48,7 @@ a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2
 # plus the parse_var/curch/fsto/gt_target/gt_line factoring pass;
 # monitor untouched, so only synth16.u2 is re-pinned
 5adcdac0c79412c25307530c20f0e2a9  decoded/roms/synth16.u2
+# [C 2026-12-01] Stage 10C-4e1: compaction pass 3 (kwt keyword-table
+# statement/function dispatch, er_do shared relop tail); no behaviour
+# change; monitor untouched, so only synth16.u2 is re-pinned
+a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2

@@ -314,31 +314,9 @@ es_top:
     ret z                    ; line exhausted
     cp ':'
     jr z,es_colon
-    cp 'P'
-    jp z,x_print
-    cp 'B'
-    jp z,x_bye
-    cp 'L'
-    jp z,x_letlist
-    cp 'N'
-    jp z,x_newnext
-    cp 'R'
-    jp z,x_run
-    cp 'G'
-    jp z,x_goto
-    cp 'I'
-    jp z,x_if
-    cp 'F'
-    jp z,x_for
-    cp 'C'
-    jp z,x_cscl
-    cp 'E'
-    jp z,x_end
-    cp 'S'
-    jp z,x_stop
-    cp 'D'
-    jp z,x_data
-    jp x_assign
+    ld de,kwt_stmt
+    call kwt                 ; [10C-4e] table-driven statement keywords
+    jp x_assign              ; no keyword: assignment
 es_colon:
     inc hl
     ld (CURPTR),hl
@@ -354,157 +332,112 @@ es_next:
     jp es_top
 
 ; ---------------------------------------------------------------------------
-; keyword matchers: mismatch falls back to assignment (restcur first)
-; ---------------------------------------------------------------------------
-; keyword matchers: kw never advances the cursor on mismatch, so the
-; assignment fallback re-parses from the original position; x_bye's
-; post-match fallback still uses savecur/restcur [10C-4c]
-x_print:
-    ld hl,kws_poke
-    ld b,4
+; kwt [10C-4e]: generic keyword-table matcher.  DE = table of
+; [len b][chars w][tgt w] entries terminated by len 0; a match leaves
+; the cursor past the keyword (kw semantics) and control at the
+; entry's target; table exhausted returns NZ with the cursor
+; untouched, so the caller falls back to assignment.
+kwt:
+kwt_l:
+    ld a,(de)
+    or a
+    jr z,kwt_no
+    ld b,a                ; B = keyword length
+    push de
+    inc de
+    ld a,(de)
+    ld l,a
+    inc de
+    ld a,(de)
+    ld h,a
     call kw
-    jp z,x_poke_body
-    ld hl,kws_print
-    ld b,5
-    call kw
-    jp nz,x_as
-    jp do_print
+    pop de
+    jr z,kwt_hit
+    ld a,e
+    add a,$05
+    ld e,a
+    jr nc,kwt_l
+    inc d
+    jr kwt_l
+kwt_no:
+    xor a                    ; A=1 with NZ: table exhausted, cursor
+    inc a                    ; untouched; caller falls back
+    ret
+kwt_hit:
+    pop hl                ; discard the caller's resume address: the
+    inc de                ; handler returns straight to kwt's caller
+    inc de
+    inc de
+    ld a,(de)
+    ld l,a
+    inc de
+    ld a,(de)
+    ld h,a
+    push hl
+    ret
 
-x_bye:
-    call savecur
-    ld hl,b_byestr
-    ld b,$03
-    call kw
-    jp nz,x_as
-    call curch
+; kwt_stmt: statement keywords -> handlers [10C-4e].  kw matches
+; whole keywords only, so entry order carries no shadowing.
+kwt_stmt:
+    db 5
+    dw kws_print, do_print
+    db 4
+    dw kws_poke, x_poke_body
+    db 3
+    dw b_byestr, x_bye_h
+    db 3
+    dw kws_let, x_assign
+    db 4
+    dw kws_list, x_list_body
+    db 3
+    dw kws_new, x_new_body
+    db 4
+    dw kws_next, x_next_body
+    db 6
+    dw kws_return, x_return_body
+    db 4
+    dw kws_read, x_read_body
+    db 7
+    dw kws_restore, x_restore_body
+    db 3
+    dw kws_run, x_run_body
+    db 5
+    dw kws_gosub, x_gosub_body
+    db 4
+    dw kws_goto, x_goto_body
+    db 2
+    dw kws_if, x_if_body
+    db 5
+    dw kws_input, x_input_body
+    db 4
+    dw kws_data, x_data_h
+    db 3
+    dw kws_for, x_for_body
+    db 3
+    dw kws_end, x_end_body
+    db 4
+    dw kws_stop, x_stop_body
+    db 5
+    dw kws_csave, x_csave
+    db 5
+    dw kws_clear, x_clear_body
+    db 5
+    dw kws_cload, x_cload
+    db 0
+
+x_bye_h:                     ; "BYE" alone exits; trailing text is
+    call curch               ; an assignment, ?SYNTAX either way
     or a
     jp z,x_bye_ok
-    call restcur
-    jp x_assign
+    jp x_assign              ; [10C-4e] was restcur + x_assign
 x_bye_ok:
     ld hl,b_byemsg
     call PRSTR
     ld sp,(RETSP)
     ret                     ; returns through the monitor's CALL chain
 
-; L: LET / LIST
-x_letlist:
-    ld hl,kws_list
-    ld b,4
-    call kw
-    jp z,x_list_body
-    ld hl,kws_let
-    ld b,3
-    call kw
-    jp nz,x_as
-    jp x_assign
-
-; N: NEW / NEXT
-x_newnext:
-    ld hl,kws_new
-    ld b,3
-    call kw
-    jp z,x_new_body
-    ld hl,kws_next
-    ld b,4
-    call kw
-    jp nz,x_as
-    jp x_next_body
-
-; R: RUN / RETURN / READ / RESTORE
-x_run:
-    ld hl,kws_return
-    ld b,6
-    call kw
-    jp z,x_return_body
-    ld hl,kws_read
-    ld b,4
-    call kw
-    jp z,x_read_body
-    ld hl,kws_restore
-    ld b,7
-    call kw
-    jp z,x_restore_body
-    ld hl,kws_run
-    ld b,3
-    call kw
-    jp nz,x_as
-    jp x_run_body
-
-; G: GOTO / GOSUB
-x_goto:
-    ld hl,kws_gosub
-    ld b,5
-    call kw
-    jp z,x_gosub_body
-    ld hl,kws_goto
-    ld b,4
-    call kw
-    jp nz,x_as
-    jp x_goto_body
-
-; I: IF / INPUT
-x_if:
-    ld hl,kws_if
-    ld b,2
-    call kw
-    jp z,x_if_body
-    ld hl,kws_input
-    ld b,5
-    call kw
-    jp z,x_input_body
-    jp x_as
-
-; D: DATA (inert at run time; the text is scanned by READ)
-x_data:
-    ld hl,kws_data
-    ld b,4
-    call kw
-    jp z,skiptoeol
-    jp x_as
-
-; F: FOR
-x_for:
-    ld hl,kws_for
-    ld b,3
-    call kw
-    jp nz,x_as
-    jp x_for_body
-
-; E: END
-x_end:
-    ld hl,kws_end
-    ld b,3
-    call kw
-    jp nz,x_as
-    jp x_end_body
-
-; S: STOP
-x_stop:
-    ld hl,kws_stop
-    ld b,4
-    call kw
-    jp nz,x_as
-    jp x_stop_body
-
-; C: CSAVE / CLEAR / CLOAD
-x_cscl:
-    ld hl,kws_csave
-    ld b,5
-    call kw
-    jp z,x_csave
-    ld hl,kws_clear
-    ld b,5
-    call kw
-    jp z,x_clear_body
-    ld hl,kws_cload
-    ld b,5
-    call kw
-    jp nz,x_as
-    jp x_cload
-
-x_as:
-    jp x_assign
+x_data_h:                    ; DATA is inert at run time [10C-4d]
+    jp skiptoeol
 
 ; ---------------------------------------------------------------------------
 ; statement bodies
@@ -1227,20 +1160,12 @@ eval_factor:
     jr c,f_var
     cp '9'+1
     jp c,f_num               ; f_num sits past the fk_ block now [10C-4b]
-    ; function keywords, longest-match-first before a variable name;
-    ; on mismatch A still holds the first letter so f_var can take
-    ; it as a plain variable [10C-4b]
-    cp 'I'
-    jp z,fk_int
-    cp 'A'
-    jp z,fk_abs
-    cp 'S'
-    jp z,fk_s
-    cp 'R'
-    jp z,fk_rnd
-    cp 'P'
-    jp z,fk_peek
+    ; function keywords via kwt_fn [10C-4e]; on mismatch the cursor
+    ; is untouched and f_var re-reads the letter as a plain variable
+    ld de,kwt_fn
+    call kwt
 f_var:
+    call curch               ; A = the letter again [10C-4e]
     cp 'A'
     jp c,b_err
     cp 'Z'+1
@@ -1285,60 +1210,44 @@ f_paren:
 ; A and falls into f_var so single-letter variables (I, A, S, R) still
 ; work.  fk_paren parses "(expr)" with the full grammar.
 ; ---------------------------------------------------------------------------
-fk_int:
-    ld hl,kws_int
-    ld b,$03
-    call kw
-    jr nz,fk_ivar
+; kwt_fn: function keywords -> handlers [10C-4e]
+kwt_fn:
+    db 3
+    dw kws_int, fint
+    db 3
+    dw kws_abs, fabs
+    db 3
+    dw kws_sgn, fsgn
+    db 3
+    dw kws_sqr, fsqr
+    db 3
+    dw kws_rnd, frnd
+    db 4
+    dw kws_peek, fpeek
+    db 0
+
+fint:
     call fk_paren
     jp f_int
-fk_ivar:
-    ld a,'I'
-    jp f_var
-
-fk_abs:
-    ld hl,kws_abs
-    ld b,$03
-    call kw
-    jr nz,fk_avar
+fabs:
     call fk_paren
     ld a,(FACC+3)
     and $7f                ; clear the sign bit: |x|
     ld (FACC+3),a
     ret
-fk_avar:
-    ld a,'A'
-    jp f_var
-
-fk_s:
-    ld hl,kws_sgn
-    ld b,$03
-    call kw
-    jr z,fk_sgn
-    ld hl,kws_sqr
-    ld b,$03
-    call kw
-    jr nz,fk_svar
-    call fk_paren
-    jp f_sqr
-fk_sgn:
+fsgn:
     call fk_paren
     jp f_sgn
-fk_svar:
-    ld a,'S'
-    jp f_var
-
-fk_rnd:
-    ld hl,kws_rnd
-    ld b,$03
-    call kw
-    jr nz,fk_rvar
+fsqr:
+    call fk_paren
+    jp f_sqr
+frnd:
     call curch
     cp '('
-    jr z,fk_rnd_arg
+    jr z,frnd_arg
     call rnd_next           ; bare RND advances the LCG
     ret
-fk_rnd_arg:
+frnd_arg:
     inc hl
     ld (CURPTR),hl
     call eval_or
@@ -1364,25 +1273,14 @@ fk_rnd_zero:
     ld de,FACC
     call fmov4
     ret
-fk_rvar:
-    ld a,'R'
-    jp f_var
-
 ; PEEK(addr): a full expression; unsigned 16-bit address [10C-4c]
-fk_peek:
-    ld hl,kws_peek
-    ld b,$04
-    call kw
-    jr nz,fk_pvar
+fpeek:
     call fk_paren
     call ft16u
     ld a,(hl)
     ld l,a
     ld h,$00
     jp fl16
-fk_pvar:
-    ld a,'P'
-    jp f_var
 
 fk_paren:                   ; parse "(expr)" after a keyword; reuses
     call skipsp             ; f_paren, which expects to sit on the '('
@@ -1902,43 +1800,47 @@ er_eq:
     ld (CURPTR),hl
     jr er_r_eq
 er_r_lt:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr c,er_true
     jr er_false
 er_r_le:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr c,er_true
     jr z,er_true
     jr er_false
 er_r_eq:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr z,er_true
     jr er_false
 er_r_ne:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr z,er_false
     jr er_true
 er_r_ge:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr c,er_false
     jr er_true
 er_r_gt:
-    call eval_expr
-    call fpopde             ; FOP = left
-    call fcmp
+    call er_do
     jr c,er_false
     jr z,er_false
     jr er_true
+; er_do [10C-4e]: shared relop tail: right expr -> FACC, left -> FOP,
+; compare.  Entered by "call er_do" with the left operand's fpush'd
+; float on top of the stack, so the return address sits ABOVE the
+; float: shuffle it below, then fcmp's ret carries the flags straight
+; back to the arm's continuation.
+er_do:
+    pop hl                ; the arm's continuation
+    pop bc                ; left float, word 0
+    pop de                ; left float, word 1
+    push hl               ; continuation goes below the float
+    push de
+    push bc
+    call eval_expr
+    call fpopde           ; FOP = left
+    jp fcmp
+
 er_true:
     call fone               ; comparisons yield -1.0, MS style [10C-4b]
     call fneg

@@ -376,6 +376,96 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4e1 findings [C 2026-12-01]
+
+Compaction pass 3, shipped ahead of the string engine.  The full
+10C-4e string implementation was built first and assembles clean,
+but emits 9242 bytes against the 8192-byte bank (1050 over), and a
+trimmed core (dropping MID$/LEFT$/RIGHT$/CHR$) still needs ~700
+bytes with only 12 free at the 10C-4d close.  The complete string
+implementation is banked intact in the project .wip
+(basic.asm.10c4e-strings-wip) for reuse in 4e2/4e3.
+
+What 4e1 shipped:
+
+- kwt: a generic keyword-table matcher.  DE points at a table of
+  [len b][chars w][tgt w] entries terminated by len 0; on a match
+  the cursor sits past the keyword (kw semantics) and control goes
+  to the entry's target; table exhausted returns NZ with the
+  cursor untouched so the caller can fall back.  On a hit kwt
+  pops the caller's resume address before pushing the target, so
+  the handler's ret returns straight to kwt's caller: the naive
+  push/ret jump leaves the resume address on the stack and every
+  dispatched statement re-landed in es_top's fallback (?SYNTAX
+  after every PRINT; caught by the 10C-4 suite).
+- kwt_stmt (23 entries) replaces the es_top letter-matcher chain
+  (x_print/x_bye/x_letlist/x_newnext/x_run/x_goto/x_if/x_data/
+  x_for/x_end/x_stop/x_cscl/x_as); kw matches whole keywords only,
+  so entry order carries no shadowing.  BYE trailing text now
+  falls into x_assign without restcur: ?SYNTAX either way
+  (documented, same visible behaviour).
+- kwt_fn (INT/ABS/SGN/SQR/RND/PEEK -> fint/fabs/fsgn/fsqr/frnd/
+  fpeek) replaces the fk_* letter chain in eval_factor; f_var
+  re-reads the letter with curch after a miss (kwt clobbers A).
+- er_do: shared relop tail factored out of the six er_r_* arms.
+  er_do must be a stack trampoline: the arm's "call er_do" leaves
+  its return address ABOVE the left operand's fpush'd float, and
+  fpopde expects the float directly under its own frame.  er_do
+  pops its return address and the two float words, pushes the
+  return address back BELOW the float, then eval_expr/fpopde/jp
+  fcmp; fcmp's ret carries the comparison flags straight to the
+  arm's continuation.  (First cut without the shuffle returned
+  into the float data at $4000; found by instruction-tracing the
+  emulator against the bank labels.)
+- pekc (ld hl,(CURPTR); ld a,(hl) helper) was assessed and
+  dropped: ~2 bytes net, not worth the churn.
+
+Bank: 286 free at close (was 12; kwt 254, er_do 20 after the
+trampoline bytes).  Monitor synth.u2 unchanged
+(sha256 3a7124ec..., md5 866c93e4).  Full suite green: 346 tests
+across 10C-1/2/3/4/4b/4c/4d, product, tokens, tapes, stage9.
+
+## 10C-4e design decisions [S 2026-12-01, spec before code]
+
+Strings, then arrays, as a staged pass plan.  Stage 10C-4e stays
+open across the sub-passes; each ships separately.
+
+Sub-pass order:
+
+- 4e1: compaction pass 3 (this document's findings section above;
+  shipped because strings overflow the bank as-is).
+- 4e2: string core.  String literals as values, A$..Z$ variables
+  as zero-copy descriptors (2-byte length + 2-byte pointer into
+  program/pool space), assignment, PRINT, comparison (= and <>
+  only, MS-style -1/0), concatenation with +, INPUT A$, LEN, ASC.
+- 4e3: string functions.  CHR$, LEFT$, RIGHT$, MID$.  VAL, STR$,
+  INKEY$ deferred with their design pinned here: VAL parses a
+  leading numeric from the string via f_num on a copied buffer;
+  STR$ is the prf formatter pointed at a pool descriptor; INKEY$
+  polls the monitor getkey non-blockingly.
+- Then arrays: DIM A(n) numeric-only, pool-allocated, descriptors
+  reserved in the variable layout; see the layout below.
+
+String state and memory layout (pinned):
+
+- STRFL $3A3E: type flag (0 numeric target, nonzero string).
+- SLEN $3A3F, SPTR $3A40: current string value (length, pointer).
+- STRTOP $3A42: pool high-water mark.
+- SAVSTF: STRFL save slot in the TMPFR frame byte $3A4C.
+- Above PTOP: float vars 104 bytes (VARSZ), string descriptors 78
+  bytes (STRDSZ, 26 vars x 3 bytes: flag+len byte + pointer),
+  array descriptors reserved 104 (ARDSZ), then the pool from
+  PTOP+$11E (POLOFF = VARSZ+STRDSZ+ARDSZ) up to STRCAP $3F00.
+- Zero-copy descriptors in RUN mode (point into program text);
+  pool copies in direct mode (LBUF is reused).  clr_vars clears
+  POLOFF bytes and resets STRTOP.
+- EQUs that reference VARSZ must sit after the VARSZ EQU line:
+  the assembler does not resolve forward references.
+
+The .wip strings file (basic.asm.10c4e-strings-wip) implements
+all of the above and assembles; re-apply it for 4e2 and add the
+slice functions in 4e3.
+
 ## 10C-4d findings [C 2026-12-01]
 
 Implemented to the design below.  All 16 tests in
