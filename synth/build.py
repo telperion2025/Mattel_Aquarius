@@ -5,8 +5,8 @@ and synth/chargen.py:
 
   synth/dist/synth.u2    8192-byte monitor product ($0000-$1FFF)
   synth/dist/synth2.u5   2048-byte chargen image
-  synth/dist/synth16.u2  16384-byte product: monitor || language bank
-                        (low half $0000-$1FFF, high half $A000-$BFFF)
+  synth/dist/synth20.u2  20480-byte product: monitor || language bank
+                        (low half $0000-$1FFF, high 12 KB $A000-$CFFF)  [C 2026-12-01]
 
 Run as a module:  python3 -m synth.build
 
@@ -38,7 +38,8 @@ INJECT_MARKER = ("; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected "
 
 ROM_SIZE = 8192
 CHARGEN_SIZE = 2048
-LANG_SIZE = 8192             # [C 2026-11-29] Stage 10 language bank
+LANG_SIZE = 12288            # 12 KB  [C 2026-12-01, 10C-4e2] the 20 KB
+                              # product's language bank ($A000-$CFFF)
 LANG_BASE = 0xA000            # bank address (also the bank's org)   [C 2026-11-30]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -50,10 +51,10 @@ DIST_DIR = os.path.join(_HERE, "dist")
 def build() -> dict:
     """Assemble and pad the images.
 
-    Returns {"rom", "chargen", "lang", "rom16"} bytes: rom is the 8 KB
+    Returns {"rom", "chargen", "lang", "rom20"} bytes: rom is the 8 KB
     monitor product (byte-identical guarantee), chargen the 2 KB charset,
-    lang the 8 KB language bank ($A000-$BFFF, the BASIC half of the 16 KB
-    product), rom16 = rom || lang the 16 KB product file.  [C 2026-11-29]
+    lang the 12 KB language bank ($A000-$CFFF, the BASIC half of the 20 KB
+    product), rom20 = rom || lang the 20 KB product file.  [C 2026-12-01]
     """
     with open(ASM_PATH, "r", encoding="utf-8") as fh:
         source = fh.read()
@@ -102,7 +103,7 @@ def build() -> dict:
             % (len(bank), LANG_SIZE))
     lang = bytes(bank) + b"\x00" * (LANG_SIZE - len(bank))
     return {"rom": rom, "chargen": chargen, "lang": lang,
-            "rom16": rom + lang}
+            "rom20": rom + lang}
 
 
 def main() -> int:
@@ -110,7 +111,7 @@ def main() -> int:
     os.makedirs(DIST_DIR, exist_ok=True)
     for name, data in (("synth.u2", images["rom"]),
                        ("synth2.u5", images["chargen"]),
-                       ("synth16.u2", images["rom16"])):
+                       ("synth20.u2", images["rom20"])):
         path = os.path.join(DIST_DIR, name)
         with open(path, "wb") as fh:
             fh.write(data)

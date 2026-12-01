@@ -82,16 +82,16 @@ def _load_verified(rom_dir: pathlib.Path, name: str, expected: dict) -> bytes:
     return data
 
 
-ROM_VARIANTS = ("s1", "s2", "synth", "synth16")
+ROM_VARIANTS = ("s1", "s2", "synth", "synth20")
 _ROM_FILES = {"s1": "aq.u2", "s2": "aq_s2.u2", "synth": "synth.u2",
-              "synth16": "synth16.u2"}
+              "synth20": "synth20.u2"}
 # [C 2026-11-29] Stage 9: "synth" selects the project's own clean-room
 # ROM images (synth.u2 + synth2.u5, built by synth/build.py, distributed
 # as .b64 under synth/dist/ and decoded into the ROM directory).
-# [C 2026-11-29] Stage 10: "synth16" is the 16 KB product: monitor
-# (low 8 KB, $0000) + language bank (high 8 KB, mapped $A000-$BFFF).
+# [C 2026-12-01, 10C-4e2] Stage 10: "synth20" is the 20 KB product:
+# monitor (low 8 KB, $0000) + 12 KB language bank (mapped $A000-$CFFF).
 _CHARGEN_FILES = {"s1": "aq2.u5", "s2": "aq2.u5", "synth": "synth2.u5",
-                  "synth16": "synth2.u5"}
+                  "synth20": "synth2.u5"}
 
 
 class RomError(Exception):
@@ -146,13 +146,13 @@ class AquariusApp:
         expected = _load_manifest(manifest)
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
         chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
-        # [C 2026-11-29] Stage 10: the 16 KB product carries its own
-        # language bank in the high 8 KB of the file
+        # [C 2026-12-01, 10C-4e2] the 20 KB product carries its own
+        # 12 KB language bank above the 8 KB monitor half
         lang_rom = None
-        if rom_variant == "synth16":
+        if rom_variant == "synth20":
             if len(rom) != 16384:
                 raise RomError(
-                    f"synth16.u2 must be exactly 16384 bytes, got {len(rom)}")
+                    f"synth20.u2 must be exactly 20480 bytes, got {len(rom)}")
             lang_rom = rom[8192:]
             rom = rom[:8192]
         return cls(rom, chargen, ram_pack_kb=ram_pack_kb,
@@ -229,10 +229,10 @@ class AquariusApp:
         rom = _load_verified(rom_dir, _ROM_FILES[rom_variant], expected)
         chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
         lang_rom = None                   # [C 2026-11-29] Stage 10
-        if rom_variant == "synth16":
+        if rom_variant == "synth20":
             if len(rom) != 16384:
                 raise RomError(
-                    f"synth16.u2 must be exactly 16384 bytes, got {len(rom)}")
+                    f"synth20.u2 must be exactly 20480 bytes, got {len(rom)}")
             lang_rom = rom[8192:]
             rom = rom[:8192]
         self.rom_basic = rom

@@ -52,3 +52,9 @@ a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2
 # statement/function dispatch, er_do shared relop tail); no behaviour
 # change; monitor untouched, so only synth16.u2 is re-pinned
 a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
+# [C 2026-12-01] Stage 10C-4e2: string core (literals, A$..Z$, concat,
+# string relops, INPUT A$, LEN, ASC).  Andrew approved growing the
+# product: synth16 (16 KB) is now synth20 (20 KB: monitor 8 KB +
+# 12 KB language bank at $A000-$CFFF).  Monitor synth.u2 unchanged;
+# the product file is new so it gets a fresh pin
+67eed09b774eb4b878bb5bb96b5d1f68  decoded/roms/synth20.u2
