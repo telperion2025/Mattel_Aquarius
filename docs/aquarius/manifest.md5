@@ -44,3 +44,7 @@ a6c35f62870b63a9d8dbc7a9a538d662  decoded/roms/synth16.u2
 # fix, clr_vars ldir fix, direct-RETURN run-loop resume); monitor
 # untouched, so only synth16.u2 is re-pinned
 8a7b2c78da94caf4b05a8f4220bfb693  decoded/roms/synth16.u2
+# [C 2026-12-01] Stage 10C-4d: the bank gained INPUT, READ/DATA/RESTORE
+# plus the parse_var/curch/fsto/gt_target/gt_line factoring pass;
+# monitor untouched, so only synth16.u2 is re-pinned
+5adcdac0c79412c25307530c20f0e2a9  decoded/roms/synth16.u2

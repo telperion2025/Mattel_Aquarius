@@ -376,6 +376,93 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4d findings [C 2026-12-01]
+
+Implemented to the design below.  All 16 tests in
+tests/test_stage10c4d.py green; regression re-runs green across
+10C-1/2/3/4/4b/4c, product/tokens/tapes and stage 9 (10C-2's 18 and
+10C-4b's 20 run in halves; the full modules exceed a single test
+window).  synth16 sha256
+43256be66a468e3851b2f3279a31c6ac837f80fc599184bea7a3d26e95a856b5;
+the monitor half is untouched (synth.u2 3a7124ec...).
+
+Statement coverage: INPUT (RUN mode only, "? " prompt per target,
+rdline into LBUF, eval_or per line), READ/DATA/RESTORE with DATPTR
+($3A3C) reset by RUN/NEW/CLEAR via clr_vars, DATA inert via a
+skiptoeol body.  Bank state at close: 18 free bytes.
+
+The factoring pass, as specced: parse_var (x_assign/x_for/x_read/
+x_input), curch (the 30-site skipsp/peek triple; A = cursor char and
+HL = cursor on return), fsto (FACC to the VARID var; x_assign, x_for,
+x_next, x_read, x_input), gt_target (shared GOTO/GOSUB line-number
+parse), gt_line (shared el_goto/rl_goto resolution), x_stop tail into
+x_end_body, and the five dead nops on the CLOAD end-gap path removed.
+
+Bugs found and fixed while coding [C 2026-12-01]:
+
+1. The first build overflowed the bank by 129 bytes; the curch
+   factoring (30 sites x 5 bytes saved) plus fsto/gt_line paid for
+   the new statements with 18 bytes to spare.
+2. fd_next (find_data) collided with an existing fd_next label near
+   the prnum path: the assembler allows duplicate labels silently and
+   the last definition wins, so my `jr nz,fd_next` assembled with an
+   out-of-range displacement.  Renamed fd_txt/fd_cl/fd_nxt.  Lesson
+   re-confirmed: check every new label against the whole file.
+3. READ across two DATA statements failed: after consuming the last
+   item of a DATA line DATPTR sat on the record terminator, and the
+   "DATPTR nonzero" path skipped the scan.  x_read_body now scans for
+   the next "DATA" whenever the cursor sits at a NUL, so items chain
+   across DATA statements.
+4. PRINT X;Y emits "9 9", not "99": the ';' separator keeps the sign
+   space (10C-4a printed-format pin).  Test expectation corrected.
+5. INPUT of a bare letter is a valid variable reference (0), not a
+   parse error; the parse-error pin uses "+" instead.  Documented in
+   the test header.
+
+Fourth mid-session sandbox wipe hit after the 10C-4d suite first went
+green; recovery was the codeload tarball plus the .wip basic.asm
+backup, with the test module and this doc section re-authored.  The
+recovered bank rebuilt byte-identical (sha 43256be6...), and the full
+10C-4d suite plus the regression sweep were re-run green from the
+restored tree.
+
+## 10C-4d design decisions [S 2026-12-01, spec before code]
+
+Scope: INPUT, READ/DATA/RESTORE.  Bank space: 95 free at the 10C-4c
+close, so 10C-4d ships with a factoring pass (see below).
+
+* INPUT var[,var...]: prompt "? " per target; RUN mode only (direct
+  = ?SYNTAX, documented: LBUF holds the direct statement); each
+  target reads one line via the bank rdline into LBUF, evaluates it
+  as a full eval_or expression and stores it to a float var; comma
+  in the statement text continues the target list; a parse failure
+  is a ?SYNTAX abort (no MS "?Redo" retry).  String prompts deferred
+  to 10C-4e.
+* DATA: inert at execution (skip to end of line); the READ scan is a
+  raw scan over the stored ASCII records [PROG, PTOP) for the "DATA"
+  substring.  A quoted string or REM containing "DATA" is a false
+  match (Tier 1 limitation, documented).  In-memory records are raw
+  ASCII (the keyword tokenizer is the CSAVE path only), so an ASCII
+  scan is the correct contract.
+* READ var[,var...]: DATPTR EQU $3A3C (free zero-page word between
+  RNDLAST+4 and CSPTR $3A44).  DATPTR=0 uninitialized: the scan finds
+  the first DATA from PROG (candidate fits while candidate+4 is
+  before PTOP), else ?SYNTAX (MS: Out of data); else parse the item
+  at DATPTR with f_num (literals only), consume one optional comma,
+  DATPTR = position after.  When DATPTR sits at a record terminator
+  (NUL), the next READ scans on for the next DATA keyword, so items
+  chain across DATA statements.  A comma in the statement text
+  continues the target list.
+* RESTORE: DATPTR=0.  RUN, NEW and CLEAR also zero DATPTR; within
+  one RUN the cursor keeps its position.
+* Factoring pass, specced before code: parse_var helper (shared by
+  x_assign, x_for_body, x_input, x_read), curch helper (the 30-site
+  skipsp/ld (CURPTR)/ld a,(hl) peek triple), fsto helper (FACC to the
+  VARID variable, shared by x_assign, x_for, x_next, x_read,
+  x_input), shared GOTO/GOSUB target parser gt_target, shared
+  el_goto/rl_goto gt_line helper, x_stop tail-jumping x_end_body,
+  and removal of the five dead nops on the CLOAD end-gap path.
+
 ## 10C-4c findings [C 2026-12-01]
 
 Implemented to the design below (work started 2026-11-30).  All 17

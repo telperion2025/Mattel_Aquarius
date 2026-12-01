@@ -64,6 +64,7 @@
 ;   LOADFL  $3A34    b  store-ceiling mode flag (1 = CLOAD path)
 ;   RNDSEED $3A36  w  RND LCG seed (cold start $0001) [10C-4b]
 ;   RNDLAST $3A38    last RND value, 4 bytes (RND(0)) [10C-4b]
+;   DATPTR  $3A3C  w  DATA scan cursor (0 = uninitialized) [10C-4d]
 ;   LBUF    $3A50    64-byte line buffer (NUL-terminated)
 ;   CSPTR   $3A44  w  control stack pointer (init CSBASE)
 ;   PTOP    $3A46  w  program end (first free byte after the records)
@@ -102,6 +103,7 @@ FPRN    EQU $3A2C               ; prf digit staging + flags (8 bytes)
 LOADFL  EQU $3A34               ; 1 while CLOAD inserts (ceiling selection)
 RNDSEED EQU $3A36               ; w  LCG seed, cold start $0001 [10C-4b]
 RNDLAST EQU $3A38               ; 4B last RND value (RND(0) repeat) [10C-4b]
+DATPTR  EQU $3A3C               ; w  DATA scan cursor (0 = uninitialized) [10C-4d]
 CSPTR   EQU $3A44
 PTOP    EQU $3A46
 VARSZ   EQU $68                 ; 26 x 4-byte float table above PTOP
@@ -221,6 +223,14 @@ rl_done:
 ; line execution: leading digits store a program line, anything else
 ; runs immediately; a direct GOTO continues from its target
 ; ---------------------------------------------------------------------------
+gt_line:               ; (GTARG) number -> CURLINE record; clears GTARG
+    call find_line
+    jp c,b_err               ; missing target
+    ld (CURLINE),hl
+    ld hl,$0000
+    ld (GTARG),hl
+    ret
+
 exec_line:
     ld hl,LBUF
     ld (CURPTR),hl
@@ -228,9 +238,7 @@ exec_line:
     ld hl,$0000
     ld (GTARG),hl
     ld (CURLINE),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     ret z                    ; empty line
     cp '0'
@@ -251,11 +259,7 @@ el_stmt:
                              ; program line: continue the run loop
                              ; from its link.  [C 2026-12-01]
 el_goto:
-    call find_line
-    jp c,b_err               ; missing target
-    ld (CURLINE),hl
-    ld hl,$0000
-    ld (GTARG),hl
+    call gt_line
     jp run_loop              ; direct GOTO: run from target to the end
 
 ; ---------------------------------------------------------------------------
@@ -293,11 +297,7 @@ rl_tail:
     ld (CURLINE),hl
     jp run_loop
 rl_goto:
-    call find_line
-    jp c,b_err              ; missing target
-    ld (CURLINE),hl
-    ld hl,$0000
-    ld (GTARG),hl
+    call gt_line
     jp run_loop
 rl_end:
     ld hl,$0000
@@ -309,9 +309,7 @@ rl_end:
 ; ---------------------------------------------------------------------------
 exec_stmt:
 es_top:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     ret z                    ; line exhausted
     cp ':'
@@ -338,15 +336,15 @@ es_top:
     jp z,x_end
     cp 'S'
     jp z,x_stop
+    cp 'D'
+    jp z,x_data
     jp x_assign
 es_colon:
     inc hl
     ld (CURPTR),hl
     jp es_top
 es_next:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     ret z                    ; line done
     cp ':'
@@ -378,9 +376,7 @@ x_bye:
     ld b,$03
     call kw
     jp nz,x_as
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jp z,x_bye_ok
     call restcur
@@ -415,12 +411,20 @@ x_newnext:
     jp nz,x_as
     jp x_next_body
 
-; R: RUN / RETURN
+; R: RUN / RETURN / READ / RESTORE
 x_run:
     ld hl,kws_return
     ld b,6
     call kw
     jp z,x_return_body
+    ld hl,kws_read
+    ld b,4
+    call kw
+    jp z,x_read_body
+    ld hl,kws_restore
+    ld b,7
+    call kw
+    jp z,x_restore_body
     ld hl,kws_run
     ld b,3
     call kw
@@ -439,13 +443,25 @@ x_goto:
     jp nz,x_as
     jp x_goto_body
 
-; I: IF
+; I: IF / INPUT
 x_if:
     ld hl,kws_if
     ld b,2
     call kw
-    jp nz,x_as
-    jp x_if_body
+    jp z,x_if_body
+    ld hl,kws_input
+    ld b,5
+    call kw
+    jp z,x_input_body
+    jp x_as
+
+; D: DATA (inert at run time; the text is scanned by READ)
+x_data:
+    ld hl,kws_data
+    ld b,4
+    call kw
+    jp z,skiptoeol
+    jp x_as
 
 ; F: FOR
 x_for:
@@ -496,38 +512,20 @@ x_as:
 
 ; assign := var '=' expr; chains via es_next
 x_assign:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
-    cp 'A'
-    jp c,b_err
-    cp 'Z'+1
-    jp nc,b_err
-    sub 'A'
-    ld (VARID),a
-    inc hl
-    ld (CURPTR),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call parse_var           ; [10C-4d] factored
+    call curch
     cp '='
     jp nz,b_err
     inc hl
     ld (CURPTR),hl
     call eval_expr          ; FACC = value [10C-4a]
-    ld a,(VARID)
-    call varptr             ; HL = &var
-    ex de,hl
-    ld hl,FACC
-    call fmov4              ; var = FACC
+    call fsto              ; var = FACC [10C-4d]
     jp es_next
 
 ; PRINT items: quoted strings print verbatim, expressions print as
 ; signed decimal; ';' or ',' separates, ':' ends the statement
 do_print:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jr z,pr_newline
     cp '"'
@@ -555,9 +553,7 @@ pr_s2:
     inc hl
     ld (CURPTR),hl
 pr_sep:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jr z,pr_newline
     cp ';'
@@ -577,9 +573,7 @@ pr_newline:
 
 ; LIST: print "line# body" for every record, then the line must end
 x_list_body:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jp nz,b_err
     ld hl,PROG
@@ -621,9 +615,7 @@ xl_done:
 
 ; NEW: clear program, variables, control stack
 x_new_body:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jp nz,b_err
     ld hl,PROG
@@ -635,9 +627,7 @@ x_new_body:
 
 ; RUN: reset vars/frames, execute from the first record
 x_run_body:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jp nz,b_err
     call clr_vars
@@ -652,8 +642,7 @@ x_run_body:
     ld (CURLINE),hl
     jp run_loop
 
-; GOTO number: sets the pending target; ends the line
-x_goto_body:
+gt_target:             ; line number -> (GTARG); ends the line [10C-4d]
     call skipsp
     call f_num
     call ft16
@@ -661,27 +650,18 @@ x_goto_body:
     or l
     jp z,b_err               ; line 0 invalid
     ld (GTARG),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
-    jp nz,b_err              ; GOTO ends the line
+    jp nz,b_err              ; target parse ends the line
     ret
+
+; GOTO number: sets the pending target; ends the line
+x_goto_body:
+    jp gt_target
 
 ; GOSUB n: like GOTO, plus a GOSUB frame for RETURN [10C-4c]
 x_gosub_body:
-    call skipsp
-    call f_num
-    call ft16
-    ld a,h
-    or l
-    jp z,b_err               ; line 0 invalid
-    ld (GTARG),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
-    or a
-    jp nz,b_err              ; GOSUB ends the line
+    call gt_target
     ; frame := [$FF tag][pad][line w][cursor w]; FRAMESZ shared
     ; with FOR, same CSLIMIT ceiling and ?OM [10C-4c]
     ld hl,(CSPTR)
@@ -767,10 +747,7 @@ xs_got:
     ld hl,(STEPTMP)
     call prnum
     call NEWLINE
-    ld hl,$0000
-    ld (CURLINE),hl
-    ld (GTARG),hl
-    ret
+    jp x_end_body            ; [10C-4d] shared ending
 
 ; CLEAR: clear the variables only [10C-4c]
 x_clear_body:
@@ -796,6 +773,117 @@ x_poke_body:
     ld (hl),a                 ; ROM writes are bus no-ops
     jp es_next
 
+; RESTORE: back to the first DATA record [10C-4d]
+x_restore_body:
+    ld hl,$0000
+    ld (DATPTR),hl
+    jp es_next
+
+; find_data [10C-4d]: HL = start address; scans the stored ASCII
+; records for "DATA"; returns HL past the keyword, or ?SYNTAX when
+; no DATA fits before PTOP (documented for Out of data).  Raw scan:
+; a quoted string or REM containing DATA is a false match (Tier 1
+; limitation, documented in stage-10.md).
+find_data:
+    push hl
+    ld de,(PTOP)
+    dec de
+    dec de
+    dec de
+    or a
+    sbc hl,de               ; carry: candidate+4 fits before PTOP
+    pop hl
+    jp nc,b_err
+    push hl                  ; candidate stays on the stack
+    ld de,fd_txt
+    ld b,$04
+fd_cl:
+    ld a,(de)                ; keyword char
+    cp (hl)                  ; vs text char
+    jr nz,fd_nxt
+    inc hl
+    inc de
+    djnz fd_cl
+    pop de                   ; drop the candidate
+    ret                      ; HL is past "DATA"
+fd_nxt:
+    pop hl                   ; candidate
+    inc hl
+    jp find_data
+
+fd_txt:
+    db "DATA"
+
+; READ var[,var...]: pull the next DATA item into each var [10C-4d]
+x_read_body:
+    call parse_var
+    call savecur
+    ld hl,(DATPTR)
+    ld a,h
+    or l
+    jr nz,xr_chk
+    ld hl,PROG               ; uninitialized: scan from the start
+    jr xr_scan
+xr_chk:
+    ld a,(hl)                ; sitting at a record terminator: the
+    or a                    ; previous item ended a DATA line, so
+    jr nz,xr_have           ; scan on for the next DATA keyword
+xr_scan:
+    call find_data
+xr_have:
+    ld (DATPTR),hl
+    ld (CURPTR),hl
+    call skipsp
+    call f_num                ; DATA items are number literals
+    call curch
+    cp ','
+    jr nz,xr_noc
+    inc hl
+    ld (CURPTR),hl
+    call skipsp
+xr_noc:
+    ld hl,(CURPTR)
+    ld (DATPTR),hl
+    call fsto
+    call restcur
+    call curch
+    or a
+    ret z                    ; line done
+    cp ','
+    jp nz,b_err
+    inc hl
+    ld (CURPTR),hl
+    jp x_read_body
+
+; INPUT var[,var...]: prompt "? " per target, read a line per var
+; into LBUF and evaluate it as an expression [10C-4d]
+x_input_body:
+    ld hl,(CURLINE)
+    ld a,h
+    or l
+    jp z,b_err                ; direct mode: LBUF is the direct line
+xi_again:
+    call parse_var
+    call savecur
+    ld hl,b_qmsg
+    call PRSTR
+    call rdline
+    ld hl,LBUF
+    ld (CURPTR),hl
+    call eval_or
+    call fsto
+    call restcur
+    call curch
+    or a
+    ret z                    ; line done
+    cp ','
+    jp nz,b_err
+    inc hl
+    ld (CURPTR),hl
+    ld hl,b_qmsg
+    call PRSTR
+    jp xi_again
+
 ; IF rel THEN (number | statements); false skips the rest of the line
 x_if_body:
     call eval_or             ; full boolean grammar [10C-4b]
@@ -807,9 +895,7 @@ x_if_body:
     ld b,4
     call kw
     jp nz,b_err
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '0'
     jp c,xi_stmt
     cp '9'+1
@@ -823,30 +909,14 @@ xi_false:
 
 ; FOR var = a TO b [STEP c]: build a frame, continue the line
 x_for_body:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
-    cp 'A'
-    jp c,b_err
-    cp 'Z'+1
-    jp nc,b_err
-    sub 'A'
-    ld (VARID),a
-    inc hl
-    ld (CURPTR),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call parse_var           ; [10C-4d] factored
+    call curch
     cp '='
     jp nz,b_err
     inc hl
     ld (CURPTR),hl
     call eval_expr          ; start -> FACC
-    ld a,(VARID)
-    call varptr             ; HL = &var
-    ex de,hl
-    ld hl,FACC
-    call fmov4              ; var = start
+    call fsto              ; var = start [10C-4d]
     call skipsp
     ld hl,kws_to
     ld b,2
@@ -908,9 +978,7 @@ xf_frame:
 
 ; NEXT [var]: step the loop or pop the frame
 x_next_body:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp 'A'
     jr c,xn_novar
     cp 'Z'+1
@@ -1081,9 +1149,7 @@ eval_expr:
     call eval_term
 e1_loop:
     call fpush
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '+'
     jr z,e1_add
     cp '-'
@@ -1109,9 +1175,7 @@ eval_term:
     call eval_pow           ; ^ binds tighter than * and / [10C-4b]
 t_loop:
     call fpush
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '*'
     jr z,t_mul
     cp '/'
@@ -1139,9 +1203,7 @@ t_div:
 ; the repeated-squaring core.  [S/C 2026-11-30, 10C-4b]
 eval_pow:
     call eval_factor
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '^'
     ret nz
     inc hl
@@ -1152,9 +1214,7 @@ eval_pow:
     jp fpow
 
 eval_factor:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '('
     jr z,f_paren
     cp '+'
@@ -1273,9 +1333,7 @@ fk_rnd:
     ld b,$03
     call kw
     jr nz,fk_rvar
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '('
     jr z,fk_rnd_arg
     call rnd_next           ; bare RND advances the LCG
@@ -1284,9 +1342,7 @@ fk_rnd_arg:
     inc hl
     ld (CURPTR),hl
     call eval_or
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp ')'
     jp nz,b_err
     inc hl
@@ -1678,9 +1734,7 @@ eval_or:
     call eval_and
 eo_loop:
     call fpush
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp 'O'
     jr nz,eo_ret
     inc hl
@@ -1705,9 +1759,7 @@ eval_and:
     call eval_not
 ea_loop:
     call fpush
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp 'A'
     jr nz,ea_ret
     inc hl
@@ -1731,9 +1783,7 @@ ea_ret:
     ret
 
 eval_not:                   ; NOT is right-associative and prefix-only
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp 'N'
     jr nz,en_rel
     inc hl
@@ -1810,9 +1860,7 @@ fl16s:
 eval_rel:
     call eval_expr
     call fpush             ; the left operand; arms fpopde it
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '<'
     jr z,er_lt
     cp '>'
@@ -2153,6 +2201,25 @@ fpopde:                ; FOP = pop; FACC untouched
     ld (FOP),bc
     ld (FOP+2),de
     jp (hl)
+
+fsto:                 ; FACC -> the VARID variable [10C-4d]
+    ld a,(VARID)
+    call varptr
+    ex de,hl
+    ld hl,FACC
+    jp fmov4
+
+parse_var:             ; var letter at cursor -> VARID; cursor past [10C-4d]
+    call curch
+    cp 'A'
+    jp c,b_err
+    cp 'Z'+1
+    jp nc,b_err
+    sub 'A'
+    ld (VARID),a
+    inc hl
+    ld (CURPTR),hl
+    ret
 
 varptr:                ; A = letter index -> HL = PTOP + A*4
     add a,a
@@ -3763,9 +3830,7 @@ store_line:
     or l
     jp z,b_err               ; line number 0 invalid
     ld (TMPFR),hl
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     or a
     jp z,sl_delete           ; bare number: delete the line
     ; body length
@@ -3966,9 +4031,7 @@ sld2_noshift:
 ; DE walks TAPENM; CURPTR walks the line: the name pointer must not
 ; share a register with the cursor reload (10C-3 finding).
 rdqname:
-    call skipsp
-    ld hl,(CURPTR)
-    ld a,(hl)
+    call curch
     cp '"'
     jp nz,b_err
     inc hl
@@ -4573,11 +4636,11 @@ cl_stage0:
     cp $02                   ; earlier detok windows follow the body
     jr c,cl_chk             ; c==1: first zero after a body = terminator
     jp cl_rec               ; c>=2: end-gap run.  Nothing was staged, so
-    nop                     ; detoking here would read RAM at PTOP as an
-    nop                     ; empty-body record, and its O(store) insert,
-    nop                     ; with no tape idle to hide behind, would
-    nop                     ; stall the reader mid-gap and shift its bit
-    nop                     ; phase.  Count and keep reading.  [C 2026-11-30]
+                             ; detoking here would read RAM at PTOP as an
+                             ; empty-body record, and its O(store) insert,
+                             ; with no tape idle to hide behind, would
+                             ; stall the reader mid-gap and shift its bit
+                             ; phase.  Count and keep reading.  [C 2026-11-30]
 cl_chk:
     ; a real record is about to be detokenized and inserted: the
     ; stage and detok windows must stay below the CLOAD reader's
@@ -4810,6 +4873,12 @@ cl_sto_ok:
 ; ---------------------------------------------------------------------------
 ; cursor helpers, small utilities, error exit
 ; ---------------------------------------------------------------------------
+curch:                ; skip spaces; A = cursor char, HL = cursor [10C-4d]
+    call skipsp
+    ld hl,(CURPTR)
+    ld a,(hl)
+    ret
+
 skipsp:
     ld hl,(CURPTR)
 sk1:
@@ -4885,7 +4954,10 @@ clr_vars:
     inc de                  ; stay at the start byte, DE = start+1.  An
     ld bc,VARSZ-1           ; extra `inc hl' here made HL=DE and LDIR
     ldir                    ; copied every byte onto itself, so the
-    ret                     ; table was never cleared.  [C 2026-11-30]
+                             ; table was never cleared.  [C 2026-11-30]
+    ld hl,$0000
+    ld (DATPTR),hl          ; data cursor invalid too [10C-4d]
+    ret
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
     xor a
@@ -4921,5 +4993,7 @@ b_found:
     db "FOUND: ",$00
 b_breakmsg:
     db "BREAK IN ",$00
+b_qmsg:
+    db "? ",$00
 b_byestr:
     db "BYE"
