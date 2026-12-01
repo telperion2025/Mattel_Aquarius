@@ -1,9 +1,10 @@
-"""Stage 10 tests: the 16 KB synthetic product (monitor + language bank).
+"""Stage 10 tests: the 20 KB synthetic product (monitor + language bank).
 
 Product split (Andrew's decision, 2026-11-29): the 8 KB monitor product
-stays a product with a byte-identical guarantee; the 16 KB product is a
-SEPARATE image = monitor (low 8 KB, $0000) || language bank (high 8 KB,
-mapped at the second cartridge window $A000-$BFFF, entered with the
+stays a product with a byte-identical guarantee; the 20 KB product is a
+SEPARATE image = monitor (low 8 KB, $0000) || language bank (high 12 KB,
+mapped at the second cartridge window $A000-$CFFF  [C 2026-12-01,
+10C-4e2], entered with the
 monitor's CALL A000).  [C 2026-11-29]
 """
 import hashlib
@@ -18,7 +19,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 ROMS = ROOT / "decoded" / "roms"
 MANIFEST = ROOT / "docs" / "aquarius" / "manifest.md5"
 
-have_synth16 = (ROMS / "synth16.u2").exists()
+have_synth20 = (ROMS / "synth20.u2").exists()
 
 
 def type_key(m, ch, press=8000, release=3500):
@@ -35,11 +36,11 @@ class TestBuild(unittest.TestCase):
     def test_sizes_and_determinism(self):
         img = build()
         self.assertEqual(len(img["rom"]), 8192)
-        self.assertEqual(len(img["lang"]), 8192)
-        self.assertEqual(len(img["rom16"]), 16384)
+        self.assertEqual(len(img["lang"]), 12288)  # [C 2026-12-01, 10C-4e2]
+        self.assertEqual(len(img["rom20"]), 20480)  # [C 2026-12-01, 10C-4e2]
         img2 = build()
-        self.assertEqual(hashlib.sha256(img["rom16"]).hexdigest(),
-                         hashlib.sha256(img2["rom16"]).hexdigest())
+        self.assertEqual(hashlib.sha256(img["rom20"]).hexdigest(),
+                         hashlib.sha256(img2["rom20"]).hexdigest())
 
     def test_eight_k_product_unchanged(self):
         # byte-identical guarantee: the 8 KB product must not drift
@@ -51,10 +52,10 @@ class TestBuild(unittest.TestCase):
                          "3a7124ecca0216a663f0b4584289da3bbbc0c2ba"
                          "7487f3eba8a4b85b2a560e44")
 
-    def test_rom16_is_monitor_plus_bank(self):
+    def test_rom20_is_monitor_plus_bank(self):
         img = build()
-        self.assertEqual(img["rom16"][:8192], img["rom"])
-        self.assertEqual(img["rom16"][8192:], img["lang"])
+        self.assertEqual(img["rom20"][:8192], img["rom"])
+        self.assertEqual(img["rom20"][8192:], img["lang"])
 
 
 class TestLanguageBank(unittest.TestCase):
@@ -106,14 +107,14 @@ class TestLanguageBank(unittest.TestCase):
         self.assertIn("> ", text)
 
 
-@unittest.skipUnless(have_synth16, "decoded synth16 image not present")
+@unittest.skipUnless(have_synth20, "decoded synth20 image not present")
 class TestSynth16Frontend(unittest.TestCase):
 
-    def test_from_directory_synth16(self):
+    def test_from_directory_synth20(self):
         from aquarius.frontend_model import AquariusApp
         app = AquariusApp.from_directory(
-            str(ROMS), manifest=str(MANIFEST), rom_variant="synth16")
-        self.assertEqual(app.rom_variant, "synth16")
+            str(ROMS), manifest=str(MANIFEST), rom_variant="synth20")
+        self.assertEqual(app.rom_variant, "synth20")
         app.machine.run(30)
         text = app.machine.bus.screen_text().decode("latin1")
         self.assertIn("AQUARIUS SYNTH ROM 1.0", text)
@@ -126,15 +127,15 @@ class TestSynth16Frontend(unittest.TestCase):
             if line and not line.startswith("#"):
                 digest, path = line.split(None, 1)
                 expected[path.strip()] = digest
-        data = (ROMS / "synth16.u2").read_bytes()
+        data = (ROMS / "synth20.u2").read_bytes()
         self.assertEqual(hashlib.md5(data).hexdigest(),
-                         expected["decoded/roms/synth16.u2"])
+                         expected["decoded/roms/synth20.u2"])
 
     def test_dist_b64_matches(self):
         import base64
-        b64 = (ROOT / "synth" / "dist" / "synth16.u2.b64").read_text()
+        b64 = (ROOT / "synth" / "dist" / "synth20.u2.b64").read_text()
         self.assertEqual(base64.b64decode(b64),
-                         (ROMS / "synth16.u2").read_bytes())
+                         (ROMS / "synth20.u2").read_bytes())
 
 
 if __name__ == "__main__":

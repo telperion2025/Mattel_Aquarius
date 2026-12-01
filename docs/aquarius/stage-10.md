@@ -376,6 +376,95 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4e2 design decisions [S 2026-12-01, spec before code]
+
+The ported string core assembles clean but emits 8635 bytes against
+the 8192-byte language bank (443 over), and even a minimal subset
+stays ~278 over after every safe mechanical trim; the remaining bank
+fat is oracle-verified float/tape/editor code.  Decision (Andrew,
+2026-12-01): grow the product ROM instead of squeezing.  [C]
+
+Product: the 16 KB `synth16` product becomes the 20 KB `synth20`
+product, `synth20.u2` = monitor (low 8 KB) || language bank (high
+12 KB).  The language bank window widens from `$A000-$BFFF` to
+`$A000-$CFFF`: `LANG_SIZE` goes 0x2000 -> 0x3000 in `synth/build.py`
+and `aquarius/memory.py`.  The lang window is tested before the
+expansion and cartridge paths in the bus read/write, so a mounted
+language ROM takes precedence over the cartridge slot for
+`$C000-$CFFF`; this is a deliberate synthetic-machine design
+decision (the 20 KB product and a cartridge are mutually
+exclusive, which the real Mini Expander never had to express
+because no real product put BASIC there).  `LANG_BASE` stays
+$A000, so the monitor's `CALL A000` entry and the bank org are
+unchanged; the bank assembles at org $A000 and may now emit up to
+12288 bytes.  [C]
+
+Naming: the rom variant `synth16` is replaced by `synth20`
+(`ROM_VARIANTS`, `_ROM_FILES`, `_CHARGEN_FILES`, the 20480-byte size
+check in `aquarius/frontend_model.py`, `synth/dist/synth20.u2` and
+`synth/dist/synth20.u2.b64`, single-line b64, no trailing newline).
+The clean-room product has no external users, so no legacy
+`synth16` alias is kept.  Monitor `synth.u2` stays byte-identical
+(its pin is untouched); only product-level artifacts change.  [C]
+
+Contents of this pass (string core): string literals as values
+(zero-copy SPTR/SLEN descriptors), `A$`..`Z$` variables (zero-copy
+descriptors in RUN mode, pool copies in direct mode), assignment,
+PRINT, comparison via a string-aware `er_do` with `stcmp`,
+concatenation into the string pool with `?OM` on overflow, `INPUT
+A$`, `LEN`, `ASC`; numeric contexts guarded with STRFL
+(`?SYNTAX`).  Pool layout above PTOP per the 10C-4e design section.
+[C]
+
+## 10C-4e2 findings [C 2026-12-01]
+
+Shipped with the ROM expansion above.  The string core landed at
+8277 of 12288 bytes (4011 free).  synth20 sha256
+3de8f2f829b63d74b8bfd4649b595212ce81b2ef639e01ad0ffb96391f8e6de0,
+md5 67eed09b774eb4b878bb5bb96b5d1f68; monitor synth.u2 unchanged
+(sha256 3a7124ec, md5 866c93e4).  [C]
+
+Wip-bug fixes that the debug loop caught (all verified by
+single-step traces with the assembler label table):
+
+  * `svarptr` added STRDSZ (78) as the descriptor base, overlapping
+    the 104-byte float table; descriptors sit above VARSZ.
+  * `spool` stored the `sbc` difference instead of the new top, so
+    the pool cursor jumped to a bogus address after the first
+    allocation (spotted as STRTOP $FD20 with only two legit writes;
+    the write hook showed the value was READ correctly and written
+    wrong).
+  * `spool` clobbers BC (STRCAP) and consumes A only via `ld e,a`;
+    every caller that computes a length before `call spool` must
+    reload it after: `xa_copy`, INPUT's `xis` copy, and the concat
+    copy loops.  A shared `scopy` (src HL, dst DE, count C, zero-
+    count guarded: a dec-based loop runs 256 times on 0) carries
+    the copies.
+  * The old `e1_sadd` computed the right length as `total - B`
+    AFTER the left djnz loop had consumed B.
+  * Operator guards (`*`, `/`, AND, OR) fired unconditionally
+    before checking for the operator, so any bare string factor
+    was a ?SYNTAX; they now fire only once the operator is seen.
+  * `do_print`'s verbatim fast path for quotes made `PRINT "A"<"B"`
+    print the literal then die on `<`; literals now flow through
+    eval_or like any factor.
+  * `xi_cont` returned on EOL but errored on `:`, so `INPUT A$:
+    ...` aborted; it now chains via `es_next`.
+  * `x_assign`'s numeric path stored garbage FACC for a string
+    right side; a `nums` guard makes `A="X"` a ?SYNTAX.
+  * ASC was missing from this lineage; added `fasc` + kwt_fn entry
+    (the tokenizer's 75-entry RSTR keyword list already carries the
+    ASC token: adding a duplicate kws_asc string there silently
+    shifted every later token index, caught by the 4c full-set
+    tokenization pin); `ASC("")` is ?SYNTAX, `LEN("")` is 0.
+  * Bank init seeds STRTOP directly (PTOP+POLOFF); clr_vars clears
+    VARSZ+STRDSZ+ARDSZ bytes and re-seeds STRTOP.
+
+Debugging lesson: hook `bus.write` with `types.MethodType` and log
+(addr, value, pc) against the assembler label table; combined with
+single-step pc/register traces it pinned all of the above without
+touching the emulator.  [C]
+
 ## 10C-4e1 findings [C 2026-12-01]
 
 Compaction pass 3, shipped ahead of the string engine.  The full
