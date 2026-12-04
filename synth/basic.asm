@@ -428,7 +428,94 @@ kwt_stmt:
     dw kws_clear, x_clear_body
     db 5
     dw kws_cload, x_cload
+    db 3
+    dw kws_dim, x_dim_body
     db 0
+
+x_dim_body:                 ; DIM A(n), numeric 1-D [10C-4e4]
+    call parse_var
+    call curch
+    cp '$'
+    jp z,b_err              ; string arrays deferred [10C-4e4]
+    cp '('
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16               ; HL = n
+    push hl
+    call curch              ; curch clobbers HL [10C-4e3 lesson]
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop hl
+    bit 7,h
+    jp nz,b_err             ; negative n
+    inc hl                  ; count = n+1, indices 0..n
+    ld b,h
+    ld c,l                  ; BC = count
+    ld a,(VARID)
+    call ar_dptr
+    inc hl
+    inc hl
+    ld a,(hl)
+    ld e,a
+    inc hl
+    ld a,(hl)
+    or e
+    jp nz,b_err             ; re-DIM of a live letter [spec]
+    ld h,b                  ; bytes = count*4, overflow -> ?OM
+    ld l,c
+    add hl,hl
+    jp c,b_om
+    add hl,hl
+    jp c,b_om
+    ld de,(STRTOP)          ; DE = base of the element area
+    push de
+    add hl,de               ; HL = new pool top
+    push hl
+    ld de,STRCAP
+    ld a,h
+    cp d
+    jr nz,dim_h
+    ld a,l
+    cp e
+    jr z,dim_ok
+    jr c,dim_ok
+    jp b_om                 ; pool overflow [spec]
+dim_h:
+    jr c,dim_ok
+    jp b_om
+dim_ok:
+    pop hl                  ; new top
+    ld (STRTOP),hl
+    ld a,(VARID)
+    call ar_dptr
+    pop de                  ; base
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    inc hl
+    ld (hl),c
+    inc hl
+    ld (hl),b               ; descriptor = [base w][count w]
+    ex de,hl                ; HL = base; zero the elements (clr_vars
+    ld (hl),$00             ; ldir pattern, [C 2026-11-30 lesson]);
+    push hl                 ; save the source pointer: HL is the
+    ld d,h                  ; scratch for the bytes-1 computation
+    ld e,l
+    inc de
+    ld h,b                  ; BC = bytes-1
+    ld l,c
+    add hl,hl
+    add hl,hl
+    dec hl
+    ld b,h
+    ld c,l
+    pop hl                  ; HL = base again [10C-4e4 fix]
+    ldir
+    jp es_next
+
 
 x_bye_h:                     ; "BYE" alone exits; trailing text is
     call curch               ; an assignment, ?SYNTAX either way
@@ -454,12 +541,37 @@ x_assign:
     call curch
     cp '$'                   ; string target? [10C-4e]
     jr z,xa_str
+    cp '('
+    jr z,xa_arr              ; array target [10C-4e4]
     cp '='
     jp nz,b_err
     call advcur
     call eval_expr          ; FACC = value [10C-4a]
     call nums               ; [10C-4e] a string assigned to a numeric var
     call fsto              ; var = FACC [10C-4d]
+    jp es_next
+xa_arr:                     ; A(i) = expr [10C-4e4]
+    call advcur              ; past '('
+    call eval_or
+    call nums
+    call ft16               ; HL = index
+    push hl
+    call curch              ; curch clobbers HL [10C-4e3 lesson]
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop hl
+    call ar_elem            ; HL = &element [10C-4e4]
+    push hl                 ; target address across the RHS eval;
+    call curch              ; b_err resets SP, so live pushes are safe
+    cp '='
+    jp nz,b_err
+    call advcur
+    call eval_expr
+    call nums
+    pop de                  ; DE = &element
+    ld hl,FACC
+    call fmov4
     jp es_next
 xa_str:                      ; A$ = string [10C-4e]
     inc hl
@@ -1264,6 +1376,8 @@ f_var:
     ld a,(hl)
     cp '$'
     jr z,f_vars              ; string variable [10C-4e]
+    cp '('
+    jr z,f_arr               ; array reference [10C-4e4]
     ld a,e
     call varptr             ; HL = &var
     ld de,FACC              ; [C 2026-11-30] was reversed; it only
@@ -1272,6 +1386,9 @@ f_var:
 f_vars:                     ; string var load [10C-4e]
     inc hl
     ld (CURPTR),hl           ; past '$'
+    ld a,(hl)
+    cp '('
+    jp z,b_err               ; string arrays deferred [10C-4e4]
     ld a,e
     call svarptr
     ld a,(hl)
@@ -1282,6 +1399,23 @@ f_vars:                     ; string var load [10C-4e]
     ld d,(hl)
     ld (SPTR),de
     jp fss
+f_arr:                      ; A(i) reference [10C-4e4]
+    ld a,e
+    ld (VARID),a             ; letter index
+    call advcur              ; past '('
+    call eval_or
+    call nums
+    call ft16               ; HL = index
+    push hl
+    call curch              ; curch clobbers HL [10C-4e3 lesson]
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop hl
+    call ar_elem            ; HL = &element [10C-4e4]
+    ld de,FACC
+    call fmov4
+    jp fclr
 f_str:                      ; "..." literal [10C-4e]
     call advcur
     ld (SPTR),hl
@@ -1353,6 +1487,52 @@ svarptr:                ; A = letter -> HL = &string descriptor [10C-4e]
     add hl,de
     ld de,VARSZ            ; descriptors sit above the float vars [10C-4e2 fix]
     add hl,de
+    ret
+
+ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4]
+    add a,a               ; A*4; [base w][count w] at PTOP+VARSZ+STRDSZ
+    add a,a
+    ld e,a
+    ld d,$00
+    ld hl,(PTOP)
+    add hl,de
+    ld de,VARSZ+STRDSZ     ; above the string descriptors [10C-4e4]
+    add hl,de
+    ret
+
+ar_elem:                ; HL = index, VARID set -> HL = &element [10C-4e4]
+    bit 7,h
+    jp nz,b_err           ; negative index
+    ld (FTMP),hl          ; index stash: ar_elem is self-contained,
+    ld a,(VARID)          ; no callee here touches FTMP
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)             ; DE = base
+    inc hl
+    ld a,(hl)
+    ld c,a
+    inc hl
+    ld a,(hl)
+    ld b,a                ; BC = count
+    ld a,b
+    or c
+    jp z,b_err            ; undimensioned [spec]
+    ld hl,(FTMP)          ; index
+    ld a,h
+    cp b
+    jr nz,ae_cmp
+    ld a,l
+    cp c
+    jp nc,b_err           ; index >= count
+    jr ae_in
+ae_cmp:
+    jr c,ae_in            ; index < count
+    jp b_err
+ae_in:
+    add hl,hl             ; HL = index*4
+    add hl,hl
+    add hl,de             ; element address
     ret
 spool:                  ; A = len -> HL = fresh pool block; ?OM [10C-4e]
     ld e,a               ; the block is STRTOP..STRTOP+len and
