@@ -65,3 +65,7 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # A(i) rvalue/lvalue).  Monitor synth.u2 unchanged; only synth20.u2
 # is re-pinned
 425d6d68a4c79305dcb79dcbb95a46f5  decoded/roms/synth20.u2
+# [C 2026-12-04] Stage 10C-4f: VAL, STR$, INKEY$ (capture-capable
+# prf path via CAPPTR/putc_v).  Monitor synth.u2 unchanged; only
+# synth20.u2 is re-pinned
+8a78164bb7af45c34bbb282be2a053d0  decoded/roms/synth20.u2

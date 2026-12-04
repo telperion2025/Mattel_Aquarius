@@ -376,9 +376,69 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4f design decisions [S 2026-12-04, spec before code]
+
+The deferred string conversion functions (10C-4e design):
+VAL, STR$, INKEY$.  All three are keyword-first matchers in
+kwt_fn, reusing the EXISTING RSTR substrings kws_val / kws_str_d
+/ kws_inkey_d (no new RSTR entries: the RSTR ordering is the
+$80-$CA token contract).  [S]
+
+- VAL(s): s is a full string expression (sparc, as the slice
+  functions).  Leading spaces are skipped (MS); the bytes are
+  copied to a scratch pool block, NUL-terminated; the cursor is
+  switched to the block (original CURPTR saved and restored) and
+  f_num parses the leading numeric (including a leading '-',
+  which f_num now negates: expression literals never reach
+  f_num on a '-', so this is VAL-only); the block is then ROLLED
+  BACK (STRTOP restored), so VAL never leaks pool space.  A
+  leading '-', '.', or digit parses; anything else (including
+  the empty string) gives 0 (MS).  f_num rules apply: no
+  E-notation (VAL("1E3") is 1, ours, documented), the numeric
+  literal bound (exp >= $A1) is ?SYNTAX.
+- STR$(expr): fk_paren + nums.  A new zero-page word CAPPTR
+  $3A4E (0 = passthrough) gates the capture wrapper putc_v:
+  prf's internal output sites (its six direct PUTC calls plus
+  the digit path via putcb, which now routes through putc_v
+  too) emit to the screen as before (CAPPTR = 0) or into a
+  15-byte pool block (capture).  The result is the block with
+  SLEN = the captured count via fss; STRTOP is trimmed to
+  block+count, so STR$ never leaks.  The output format is
+  exactly the printed number format (leading space for
+  non-negatives, '-' for negatives, E-form past 1e8).
+- INKEY$: bare keyword, NO parentheses (INKEY$( is ?SYNTAX via
+  the downstream parse, documented).  One call to the monitor
+  GETKEY contract, which is a NON-BLOCKING single matrix scan
+  (A = 0 if no key): no key gives the empty string, a key gives
+  a one-char pool string.  INKEY$ consumes the key.
+
+## 10C-4f findings [C 2026-12-04]
+
+All three shipped per spec: fval (sparc + scratch-block copy +
+f_num with leading-'-' support, STRTOP rolled back so VAL
+never leaks pool), fstr (CAPPTR $3A4E / putc_v capture of the
+prf digit path; STRTOP trimmed to block+count so STR$ never
+leaks; output = the printed-number format exactly), fink (bare
+keyword, one non-blocking GETKEY scan, empty string on no key).
+The bank grew 8921 -> 9152 of 12288 bytes (3136 free).
+Monitor synth.u2 UNCHANGED (sha256 3a7124ec...).  synth20.u2
+re-pinned: sha256 b8e44f4e650b2adac2c3c00f7ace993f296af4420
+a5f40e615ba24bc3032cd8e, md5 8a78164bb7af45c34bbb282be2a053d0;
+synth20.u2.b64 regenerated (single line, no trailing newline);
+manifest re-pinned.
+
+Tests: tests/test_stage10c4f.py, 21 tests, all green; full
+regression sweep green (10C-1..4e4, product, frontend,
+tokens/tapes/stage9, stage1-8/frontends/audio/b2; media skips
+unchanged).  [C]
+
+The Tier 1 function set is now complete.  Remaining 10C-4f
+gates: the three period magazine listings and the media oracle
+round-trip vs the real S2 ROM (open since 10C-3).
+
 ## 10C-4e4 design decisions [S 2026-12-04, spec before code]
 
-Numeric one-dimensional arrays, completing the 10C-4e staged plan.The memory layout is already reserved (4e design section): 26
+Numeric one-dimensional arrays, completing the 10C-4e staged plan.  The memory layout is already reserved (4e design section): 26
 array descriptors of [base w][count w] at PTOP + VARSZ + STRDSZ +
 idx*4 (ARDSZ 104), element areas allocated from the string pool
 (STRTOP upward, STRCAP $3F00 ceiling).  [S]
