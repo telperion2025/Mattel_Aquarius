@@ -58,3 +58,6 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # 12 KB language bank at $A000-$CFFF).  Monitor synth.u2 unchanged;
 # the product file is new so it gets a fresh pin
 67eed09b774eb4b878bb5bb96b5d1f68  decoded/roms/synth20.u2
+# [C 2026-12-04] Stage 10C-4e3: string functions CHR$/LEFT$/RIGHT$/
+# MID$.  Monitor synth.u2 unchanged; only synth20.u2 is re-pinned
+7c7a1a3f7f3a3812b5799e6c2c7df00d  decoded/roms/synth20.u2

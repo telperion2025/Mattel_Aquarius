@@ -376,6 +376,72 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4e3 design decisions [S 2026-12-04, spec before code]
+
+Scope: the string functions CHR$, LEFT$, RIGHT$, MID$ (VAL/STR$/INKEY$
+stay deferred, design pinned in the 10C-4e design section).  All
+four are keyword-first matchers added to `kwt_fn`, reusing the
+EXISTING RSTR substrings `kws_chr_d`/`kws_left_d`/`kws_right_d`/
+`kws_mid_d` (no duplicate kws_* labels: the RSTR ordering is the
+$80-$CA token contract; a duplicate silently shifts every later
+token index, the 10C-4e2 ASC trap).  [S]
+
+Semantics pinned before coding (ours where MS is underdetermined
+for the synthetic dialect):
+
+- LEFT$(s,n) / RIGHT$(s,n): n is a full expression; negative n
+  clamps to 0, n >= 256 clamps to 255; n >= len keeps the whole
+  string.  Result is a zero-copy slice (SPTR/SLEN adjusted);
+  assignment copies into the pool as in 4e2.
+- MID$(s,start[,len]): start 0 is ?SYNTAX (ours; MS is ?FC, which
+  we do not have); a start past the end or a negative len gives
+  the empty string; an omitted len (sentinel $0100 pushed) or
+  len >= 256 gives the whole tail; len is clamped to the
+  remaining bytes.
+- CHR$(n): n < 0 or n > 255 is ?SYNTAX; CHR$(0) is allowed (one
+  pool byte, spool'd).
+- The slice functions accept full string EXPRESSIONS as s, not
+  only literals and variables; bare L, C, M, R stay numeric
+  variables (kwt miss falls through to f_var).
+
+Mechanics: `sparc` parses "(string" then ',' or ')' (like spar,
+but leaves the cursor at the comma so the numeric argument parses
+after the string); `snumarg` parses ",expr)" into A clamped
+0..255 via ft16 (negative -> 0, high byte set -> $FF).  fleft/
+fright share the fsl_done tail; fmid pushes start/len on the
+stack across the remaining parses (b_err resets SP, so a parse
+error with pushes live is safe).  [S]
+
+## 10C-4e3 findings [C 2026-12-04]
+
+All four functions shipped and verified; the bank grew 8277 ->
+8601 bytes (3687 free of 12288).  Monitor synth.u2 UNCHANGED
+(sha256 3a7124ec...).  synth20.u2 re-pinned: sha256 fd7cbf1b02ce
+cea39885bfaa623e542c7e0229c0d2db12d62db786b724209884, md5
+7c7a1a3f7f3a3812b5799e6c2c7df00d; synth20.u2.b64 regenerated
+(single line, no trailing newline); manifest re-pinned.
+
+Tests: tests/test_stage10c4e3.py, 23 tests (left/right basics,
+clamping, var run-mode, mid with/without len, start-past-end,
+negative len, start-0 syntax pin, mid-assign slice, chr basic/
+concat/zero/over-range/negative, nested functions, expression
+start, bare-variable fallthrough, LEN/ASC regression).  Full
+sweep green: 10C-1/2/3, 4, 4b, 4c, 4d, 4e, product, frontend,
+tokens/tapes/stage9, stage 1-8/frontends/audio/b2 (media skips
+unchanged).  [C]
+
+Bugs fixed en route (from the wip lineage):
+
+- curch clobbers HL (the cursor): snumarg and fmid must push HL
+  around the post-ft16 curch call or the ')' match reads a
+  register value as the cursor and the statement hangs/errs.
+- LEFT$/RIGHT$ first written with separate whole-string paths
+  drifted; both now share fsl_done (fright additionally skips
+  len-n bytes by advancing SPTR before fss).
+- fmid's omitted-len path needs an explicit $0100 sentinel (not
+  0) because 0 is a legal negative-clamp result and would be
+  indistinguishable from "no argument" on the stack.
+
 ## 10C-4e2 design decisions [S 2026-12-01, spec before code]
 
 The ported string core assembles clean but emits 8635 bytes against
