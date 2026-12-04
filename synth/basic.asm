@@ -120,6 +120,7 @@ STEPTMP EQU $3A4A
 TMPFR   EQU $3A4C
 SAVSTF  EQU $3A4C               ; b  left-operand string flag save [10C-4e]
 SAVST2  EQU $3A4D               ; b  relop left-type stash [10C-4e]
+CAPPTR  EQU $3A4E               ; w  STR$ capture pointer; 0 = print [10C-4f]
 LBUF    EQU $3A50
 CSBASE  EQU $3A90
 CSLIMIT EQU $3B00
@@ -1807,6 +1808,111 @@ fms_empty:
     ld (SLEN),a
     jp fss
 
+fval:                   ; VAL(s): leading numeric from a string [10C-4f]
+    call sparc            ; string in SPTR/SLEN, cursor past ')'
+    ld a,(SLEN)
+    or a
+    jr z,fv_zero          ; empty string: 0
+    ld hl,(SPTR)
+    ld b,a
+fv_sk1:                  ; MS skips leading spaces [10C-4f]
+    ld a,(hl)
+    cp ' '
+    jr nz,fv_chk
+    inc hl
+    djnz fv_sk1
+    jp fv_zero            ; all spaces: 0
+fv_chk:
+    cp '-'
+    jr z,fv_num
+    cp '.'
+    jr z,fv_num
+    cp '0'
+    jr c,fv_zero
+    cp '9'+1
+    jr nc,fv_zero
+fv_num:
+    ld (SPTR),hl          ; src past the skipped spaces
+    ld a,b                ; remaining length
+    ld (SLEN),a
+    inc a                 ; +1 for the NUL [10C-4f]
+    push hl               ; src
+    call spool            ; HL = block, STRTOP advances, A survives
+    ld (SPTR),hl          ; park the block
+    dec a
+    ld c,a                ; count
+    pop hl                ; src
+    ld de,(SPTR)
+    call scopy
+    ld hl,(STRTOP)
+    dec hl                ; block + len
+    ld (hl),$00           ; NUL terminator
+    ld hl,(CURPTR)
+    push hl               ; the real cursor, past ')' [4e3 lesson:
+    ld hl,(SPTR)          ; b_err resets SP, so live pushes are safe]
+    ld (CURPTR),hl        ; parse from the block
+    call f_num            ; FACC = value; stops at the first
+    pop hl                 ; non-numeric char (leading-numeric)
+    ld (CURPTR),hl
+    ld hl,(SPTR)
+    ld (STRTOP),hl        ; roll the scratch block back [spec]
+    jp fclr
+fv_zero:
+    call fzero
+    jp fclr
+
+fstr:                   ; STR$(expr): the printed form as a string [10C-4f]
+    call fk_paren         ; "(expr)" -> FACC, cursor past ')'
+    call nums
+    ld a,15               ; max prf output: sign + d.dddddE+nn
+    call spool            ; HL = block; A survives
+    ld (SPTR),hl
+    ld (CAPPTR),hl        ; capture on
+    call prf              ; -> the block via putc_v
+    ld hl,(CAPPTR)        ; end = block + count (read before clear)
+    ld de,(SPTR)
+    ld (STRTOP),hl        ; trim: STRTOP = block+count, no leak
+    xor a                 ; clear carry for the 16-bit subtract
+    sbc hl,de             ; HL = count
+    ld a,l
+    ld (SLEN),a
+    ld hl,$0000
+    ld (CAPPTR),hl        ; capture off
+    jp fss
+
+fink:                   ; INKEY$: non-blocking key poll [10C-4f]
+    call GETKEY           ; one matrix scan, A = 0 if no key
+    or a
+    jp z,fms_empty        ; no key: the empty string (jp: out of jr range)
+    push af
+    ld a,$01
+    call spool            ; HL = 1-byte block
+    ld (SPTR),hl
+    pop af
+    ld (hl),a
+    ld a,$01
+    ld (SLEN),a
+    jp fss
+
+putc_v:                 ; PUTC with optional STR$ capture [10C-4f]
+    push af
+    push hl
+    ld hl,(CAPPTR)
+    ld a,h
+    or l
+    jr z,putc_v_pass
+    ex (sp),hl            ; keep CAPPTR on the stack; drop the
+    pop hl                 ; caller's HL (putc_v owns HL here)
+    pop af                 ; A = the char
+    ld (hl),a
+    inc hl
+    ld (CAPPTR),hl
+    ret
+putc_v_pass:
+    pop hl
+    pop af
+    jp PUTC
+
 ; kwt_fn: function keywords -> handlers [10C-4e]
 kwt_fn:
     db 3
@@ -1833,6 +1939,12 @@ kwt_fn:
     dw kws_chr_d, fchrl
     db 4
     dw kws_mid_d, fmid
+    db 3
+    dw kws_val, fval
+    db 4
+    dw kws_str_d, fstr
+    db 6
+    dw kws_inkey_d, fink
     db 0
 
 fint:
@@ -2133,6 +2245,13 @@ f_num:                      ; literal [digits][. digits] -> FACC
     ld (FPRN+4),a
     ld (FPRN+5),a
     ld (FPRN+6),a
+f_num_entry:               ; [10C-4f] a leading '-' negates the result
+    call csd               ; (VAL); expression literals never reach
+    cp '-'                 ; f_num on a '-', so this is VAL-only
+    jr nz,f_n1
+    call advcur
+    call f_num
+    jp fneg
 f_n1:
     call csd
     sub '0'
@@ -2566,8 +2685,8 @@ neghl:
 ; shared tails [C 2026-12-01, 10C-4e2 compaction pass 4]
 ; ---------------------------------------------------------------------------
 putcb:                  ; PUTC with BC preserved [10C-4e2]
-    push bc
-    call PUTC
+    push bc              ; through putc_v: STR$ capture [10C-4f]
+    call putc_v
     pop bc
     ret
 csdown:                 ; HL = CSPTR - FRAMESZ (one frame down),
@@ -3821,21 +3940,21 @@ prf:
     or a
     jr nz,pf_sign
     ld a,' '
-    call PUTC
+    call putc_v
     ld a,'0'
-    call PUTC
+    call putc_v
     ret
 pf_sign:
     ld a,(FACC+3)
     bit 7,a
     jr z,pf_pos
     ld a,'-'
-    call PUTC
+    call putc_v
     call fneg
     jr pf_class
 pf_pos:                         ; MS style: a leading space for positives
     ld a,' '
-    call PUTC
+    call putc_v
 pf_class:
     call fsave                 ; FTMP = |v|
     ld hl,pf_c1e8
@@ -4086,11 +4205,11 @@ pf_e3:                         ; v in [1,10), FACC = v
     pop hl
     ld a,l
     add a,'0'
-    call PUTC
+    call putc_v
     ld b,$05
     call pf_frac
     ld a,'E'
-    call PUTC
+    call putc_v
     ld a,(FPRN+7)
     ld c,a
     bit 7,a
