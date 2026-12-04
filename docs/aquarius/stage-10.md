@@ -376,6 +376,86 @@ Python reference, 0 mismatches both signs) was a dev harness and
 is not shipped; its coverage is folded into the printed-format
 and loop pins above.
 
+## 10C-4e4 design decisions [S 2026-12-04, spec before code]
+
+Numeric one-dimensional arrays, completing the 10C-4e staged plan.The memory layout is already reserved (4e design section): 26
+array descriptors of [base w][count w] at PTOP + VARSZ + STRDSZ +
+idx*4 (ARDSZ 104), element areas allocated from the string pool
+(STRTOP upward, STRCAP $3F00 ceiling).  [S]
+
+Semantics pinned before coding (ours where MS is underdetermined
+or inconvenient for the synthetic dialect):
+
+- DIM A(n): n is a full expression, evaluated and numeric-guarded
+  (nums); n < 0 is ?SYNTAX.  The array has n+1 elements, indices
+  0..n (MS convention).  Element bytes = (n+1)*4.
+- Pool guard: STRTOP + (n+1)*4 > STRCAP is ?OM (b_om), the same
+  ceiling as string allocation.  Stock ~750 free bytes cap n at
+  roughly 180; a RAM-pack machine has the same pool because PTOP
+  sits at $3B00 by design.
+- Elements are ZEROED at DIM (ours: deterministic; MS leaves
+  garbage in freshly DIM'd arrays).
+- Re-DIM of a letter whose descriptor count is nonzero is
+  ?SYNTAX (ours; MS has a specific re-DIM error).  clr_vars (RUN,
+  NEW, CLEAR, any program-text change, CLOAD insert) zeroes the
+  descriptors and resets STRTOP, so arrays die with the program.
+- Reference A(i): i is a full expression; i < 0, i > n, or a
+  reference to an undimensioned letter (count 0) is ?SYNTAX (our
+  stand-in for MS bad subscript).  A(i) is an rvalue and an
+  assignment target: A(i) = expr stores the MBF float into the
+  element.  A(i) is usable anywhere a scalar is (expressions,
+  PRINT, assignment).
+- String arrays are DEFERRED: A$(...) and DIM A$(n) are ?SYNTAX
+  this pass.  INPUT/READ accept scalar targets only this pass.
+- DIM executes as an ordinary statement (kwt_stmt entry, kws_dim
+  already in RSTR): reachable in RUN mode and in direct mode, and
+  executes when reached in a running program.
+- Descriptors hold [base w][count w]; base is the absolute
+  address of element 0, count = n+1.  Element address =
+  base + 4*i.
+
+Plumbing: ar_dptr (A = letter idx -> HL = descriptor address),
+ar_elem (VARID + cursor at '(' -> parses the index expression,
+validates against the descriptor, HL = element address; shared
+by the reference path f_arr and the assignment path xa_arr).
+The scalar fallthrough in f_var gains a '(' check BEFORE the
+plain-variable load; the string path f_vars rejects '(' .  [S]
+
+## 10C-4e4 findings [C 2026-12-04]
+
+Arrays shipped per spec: DIM A(n) (kwt_stmt entry, kws_dim from
+RSTR), A(i) as rvalue (f_arr in the f_var fallthrough) and
+assignment target (xa_arr in x_assign), full-expression sizes
+and indices, elements zeroed at DIM, pool allocation from STRTOP
+with the STRCAP ?OM guard, re-DIM/undimensioned/out-of-range/
+negative all ?SYNTAX, string arrays deferred.  The bank grew
+8921 bytes used of 12288 (3367 free); ar_dptr/ar_elem added next
+to svarptr.  Monitor synth.u2 UNCHANGED (sha256 3a7124ec...);
+synth20.u2 re-pinned: sha256 ef8565a64620eaeec09dc8e23615710008ac
+cab454bc05a64854708b69f6f495, md5 425d6d68a4c79305dcb79dcbb95a46f5;
+synth20.u2.b64 regenerated (single line, no trailing newline);
+manifest re-pinned.
+
+Tests: tests/test_stage10c4e4.py, 18 tests, all green; full
+regression sweep green (10C-1..4e3, product, frontend,
+tokens/tapes/stage9, stage1-8/frontends/audio/b2; media skips
+unchanged).  [C]
+
+Bugs fixed en route:
+
+- The DIM element-zeroing LDIR copied ROM code bytes into the
+  element area: the bytes-1 computation (`ld h,b / ld l,c /
+  add / add / dec / ld b,h / ld c,l`) used HL as scratch and
+  CLOBBERED HL, which was also the LDIR source pointer.  Fixed
+  by pushing the base pointer across the computation (pop hl
+  before ldir).  Symptom was unmistakable: fresh elements read
+  back as float garbage that disassembled as rdline's code
+  (call PRSTR/call NEWLINE sequences), traced in one bus.write
+  hook run to a single ldir at the x_dim_body site.
+- Reminder re-applied from 4e3: curch clobbers HL, so the index
+  is pushed across the ')' check in f_arr and xa_arr.
+
+
 ## 10C-4e3 design decisions [S 2026-12-04, spec before code]
 
 Scope: the string functions CHR$, LEFT$, RIGHT$, MID$ (VAL/STR$/INKEY$

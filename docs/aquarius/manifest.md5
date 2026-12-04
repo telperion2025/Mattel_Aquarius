@@ -61,3 +61,7 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # [C 2026-12-04] Stage 10C-4e3: string functions CHR$/LEFT$/RIGHT$/
 # MID$.  Monitor synth.u2 unchanged; only synth20.u2 is re-pinned
 7c7a1a3f7f3a3812b5799e6c2c7df00d  decoded/roms/synth20.u2
+# [C 2026-12-04] Stage 10C-4e4: numeric 1-D arrays (DIM A(n),
+# A(i) rvalue/lvalue).  Monitor synth.u2 unchanged; only synth20.u2
+# is re-pinned
+425d6d68a4c79305dcb79dcbb95a46f5  decoded/roms/synth20.u2
