@@ -1463,12 +1463,170 @@ fasc:                   ; ASC(s) [10C-4e]
     ld h,$00
     jp fl16
 
-; ---------------------------------------------------------------------------
-; built-in functions [S/C 2026-11-30, 10C-4b].  Each fk_* matcher runs
-; with CURPTR at the first letter and A holding it; a mismatch reloads
-; A and falls into f_var so single-letter variables (I, A, S, R) still
-; work.  fk_paren parses "(expr)" with the full grammar.
-; ---------------------------------------------------------------------------
+sparc:                  ; "(string" then ',' or ')' [10C-4e3]:
+    call curch          ; like spar, but LEFT$(A$,2) style calls
+    cp '('              ; leave the cursor at the comma for the
+    jp nz,b_err         ; numeric argument
+    call advcur
+    call eval_or
+    ld a,(STRFL)
+    or a
+    jp z,b_err
+    call curch
+    cp ','
+    jr z,spc_done
+    cp ')'
+    jp nz,b_err
+    call advcur
+spc_done:
+    jp fclr
+
+snumarg:                ; ",expr)" -> A clamped 0..255 [10C-4e3]
+    call curch          ; negative -> 0, >= 256 -> $FF
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16
+    push hl             ; curch clobbers HL (cursor) [10C-4e3 fix]
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop hl
+    bit 7,h
+    jr z,sna_pos
+    xor a               ; negative: 0
+    ret
+sna_pos:
+    ld a,h
+    or a
+    jr z,sna_ok
+    ld a,$ff            ; >= 256: clamp
+    ret
+sna_ok:
+    ld a,l
+    ret
+
+fleft:                  ; LEFT$(s,n): keep the first n [10C-4e3]
+    call sparc
+    call snumarg
+    ld c,a
+    ld a,(SLEN)
+    cp c                ; len < n: keep the whole string
+    jr c,fsl_done
+    ld a,c
+    ld (SLEN),a
+fsl_done:
+    jp fss
+
+fright:                 ; RIGHT$(s,n): keep the last n [10C-4e3]
+    call sparc
+    call snumarg
+    ld c,a
+    ld a,(SLEN)
+    cp c                ; n >= len: the whole string
+    jr c,fsl_done
+    sub c               ; skip len-n bytes
+    ld e,a
+    ld d,$00
+    ld hl,(SPTR)
+    add hl,de
+    ld (SPTR),hl
+    ld a,c
+    ld (SLEN),a
+    jp fss
+
+fchrl:                  ; CHR$(n): one pool byte [10C-4e3]
+    call fk_paren
+    call ft16
+    ld a,h
+    or a
+    jp nz,b_err         ; negative or > 255
+    ld a,l
+    call spool
+    ld (SPTR),hl
+    ld (hl),a
+    ld a,$01
+    ld (SLEN),a
+    jp fss
+
+fmid:                   ; MID$(s,start[,len]) [10C-4e3]
+    call sparc          ; SLEN/SPTR set; cursor at ','
+    call curch
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16
+    push hl             ; start (b_err resets SP, so a parse
+    call curch          ; error with these pushes live is safe)
+    cp ','
+    jr nz,fmi_nolen
+    call advcur
+    call eval_or
+    call nums
+    call ft16
+    push hl             ; len
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    jr fmi_compute
+fmi_nolen:
+    cp ')'
+    jp nz,b_err
+    call advcur
+    ld hl,$0100         ; sentinel 256: the whole tail
+    push hl
+fmi_compute:            ; DE = start, HL = len on entry... pop order:
+    pop hl              ; len (last pushed)
+    pop de              ; start
+    ld a,d
+    or e
+    jp z,b_err          ; start 0: ours rejects (MS: ?FC) [10C-4e]
+    bit 7,d
+    jr nz,fms_empty     ; negative start
+    ld a,d
+    or a
+    jr nz,fms_empty     ; start > 255: past the end
+    ld a,e
+    dec a               ; 0-based offset
+    ld e,a
+    ld d,$00
+    ld a,(SLEN)
+    cp e
+    jr c,fms_empty      ; offset past the end
+    sub e               ; A = remaining bytes
+    ld c,a
+    push hl             ; len
+    ld hl,(SPTR)
+    add hl,de
+    ld (SPTR),hl
+    pop hl              ; len
+    bit 7,h
+    jr nz,fms_empty     ; negative len: empty
+    ld a,h
+    or a
+    jr nz,fmi_whole     ; len >= 256 (sentinel): the whole tail
+    ld a,l
+    cp c                ; len vs remaining
+    jr c,fmi_uselen
+    ld a,c              ; len >= remaining: the whole tail
+fmi_uselen:
+    ld (SLEN),a
+    jp fss
+fmi_whole:
+    ld a,c
+    ld (SLEN),a
+    jp fss
+fms_empty:
+    xor a
+    ld (SLEN),a
+    jp fss
+
 ; kwt_fn: function keywords -> handlers [10C-4e]
 kwt_fn:
     db 3
@@ -1487,6 +1645,14 @@ kwt_fn:
     dw kws_len, flen
     db 3
     dw kws_asc, fasc
+    db 5
+    dw kws_left_d, fleft
+    db 6
+    dw kws_right_d, fright
+    db 4
+    dw kws_chr_d, fchrl
+    db 4
+    dw kws_mid_d, fmid
     db 0
 
 fint:
