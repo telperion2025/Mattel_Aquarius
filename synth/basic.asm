@@ -66,6 +66,9 @@
 ;   RNDLAST $3A38    last RND value, 4 bytes (RND(0)) [10C-4b]
 ;   DATPTR  $3A3C  w  DATA scan cursor (0 = uninitialized) [10C-4d]
 ;   LBUF    $3A50    64-byte line buffer (NUL-terminated)
+;   STOPPED $38C8  b  1 = stopped by STOP, CONT may resume (dormant
+;                     monitor system area, like TAPENM) [10C-4g]
+;   CONTLN  $38CA  w  resume record (the link of the STOP line) [10C-4g]
 ;   CSPTR   $3A44  w  control stack pointer (init CSBASE)
 ;   PTOP    $3A46  w  program end (first free byte after the records)
 ;   LIMTMP  $3A48  w  FOR limit scratch
@@ -112,7 +115,7 @@ CSPTR   EQU $3A44
 PTOP    EQU $3A46
 VARSZ   EQU $68                 ; 26 x 4-byte float table above PTOP
 STRDSZ  EQU 78                  ; 26 x [len][ptr] string descriptors [10C-4e]
-ARDSZ   EQU 104                 ; reserved: 26 x [base][count] arrays [10C-4e]
+ARDSZ   EQU 156                 ; 26 x [base][count][cols] arrays [10C-4e/2-D]
 POLOFF  EQU VARSZ+STRDSZ+ARDSZ  ; pool base offset above PTOP [10C-4e]
 STRCAP  EQU $3F00               ; pool ceiling, CLOAD-safe [10C-4e]
 LIMTMP  EQU $3A48
@@ -153,6 +156,8 @@ FRAMESZ EQU $10
 ; TAPENAME at $38C0 (base RAM below the program store): the monitor
 ; is dormant while the bank runs.  [S 2026-11-30]
 TAPENM  EQU $38C0
+STOPPED EQU $38C8               ; b  1 = stopped by STOP; CONT resumes [10C-4g]
+CONTLN  EQU $38CA               ; w  resume record (link of the STOP line) [10C-4g]
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
 
@@ -174,6 +179,8 @@ basic:
     ld hl,$0000
     ld (RNDLAST),hl
     ld (RNDLAST+2),hl
+    xor a
+    ld (STOPPED),a          ; cold start: nothing to continue [10C-4g]
 b_loop:
     ld hl,b_prompt
     call PRSTR
@@ -423,6 +430,8 @@ kwt_stmt:
     dw kws_end, x_end_body
     db 4
     dw kws_stop, x_stop_body
+    db 4
+    dw kws_cont, x_cont_body
     db 5
     dw kws_csave, x_csave
     db 5
@@ -433,7 +442,7 @@ kwt_stmt:
     dw kws_dim, x_dim_body
     db 0
 
-x_dim_body:                 ; DIM A(n), numeric 1-D [10C-4e4]
+x_dim_body:                 ; DIM A(n) / DIM A(m,n), numeric [10C-4e4/2-D]
     call parse_var
     call curch
     cp '$'
@@ -443,16 +452,54 @@ x_dim_body:                 ; DIM A(n), numeric 1-D [10C-4e4]
     call advcur
     call eval_or
     call nums
-    call ft16               ; HL = n
-    push hl
+    call ft16               ; HL = first bound n
+    bit 7,h
+    jp nz,b_err             ; negative bound
+    push hl                 ; n
     call curch              ; curch clobbers HL [10C-4e3 lesson]
+    cp ')'
+    jr z,dim_1d
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16               ; HL = second bound m
+    bit 7,h
+    jp nz,b_err
+    push hl                 ; m
+    call curch
     cp ')'
     jp nz,b_err
     call advcur
-    pop hl
-    bit 7,h
-    jp nz,b_err             ; negative n
+    pop de                  ; DE = m
+    pop hl                  ; HL = n
+    inc hl                  ; rows = n+1
+    inc de                  ; cols = m+1
+    ld a,h
+    or a
+    jp nz,b_om              ; rows > 255: beyond any pool [ours]
+    ld a,d
+    or a
+    jp nz,b_om              ; cols > 255 [ours]
+    ld b,h
+    ld c,l                  ; BC = rows
+    ld hl,$0000
+xdim_mul:                   ; HL = rows*cols (both <= 255: fits 16 bits)
+    ld a,b
+    or c
+    jr z,dim_alloc
+    add hl,de
+    jp c,b_om
+    dec bc
+    jr xdim_mul
+dim_1d:
+    call advcur             ; past ')'
+    pop hl                  ; HL = n
     inc hl                  ; count = n+1, indices 0..n
+    ld de,$0000             ; cols = 0: 1-D
+dim_alloc:                  ; HL = count, DE = cols
+    ld (STEPTMP),de         ; stash cols (idle in statements)
     ld b,h
     ld c,l                  ; BC = count
     ld a,(VARID)
@@ -500,6 +547,16 @@ dim_ok:
     ld (hl),c
     inc hl
     ld (hl),b               ; descriptor = [base w][count w]
+    inc hl
+    ld de,(STEPTMP)
+    ld (hl),e
+    inc hl
+    ld (hl),d               ; [cols w]; 0 = 1-D [2-D]
+    ld a,(VARID)
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
     ex de,hl                ; HL = base; zero the elements (clr_vars
     ld (hl),$00             ; ldir pattern, [C 2026-11-30 lesson]);
     push hl                 ; save the source pointer: HL is the
@@ -551,18 +608,8 @@ x_assign:
     call nums               ; [10C-4e] a string assigned to a numeric var
     call fsto              ; var = FACC [10C-4d]
     jp es_next
-xa_arr:                     ; A(i) = expr [10C-4e4]
-    call advcur              ; past '('
-    call eval_or
-    call nums
-    call ft16               ; HL = index
-    push hl
-    call curch              ; curch clobbers HL [10C-4e3 lesson]
-    cp ')'
-    jp nz,b_err
-    call advcur
-    pop hl
-    call ar_elem            ; HL = &element [10C-4e4]
+xa_arr:                     ; A(i[,j]) = expr [10C-4e4/2-D]
+    call ar_sub              ; HL = &element (VARID set, cursor at '(')
     push hl                 ; target address across the RHS eval;
     call curch              ; b_err resets SP, so live pushes are safe
     cp '='
@@ -795,23 +842,40 @@ x_return_body:
                              ; (frame line 0) resumes the direct
                              ; line and b_loop finishes it.
 
-; END: stop execution silently; rest of line discarded [10C-4c]
+; END: stop execution silently; rest of line discarded [10C-4c].
+; END is not continuable, so it clears the STOP flag [10C-4g].
 x_end_body:
+    xor a
+    ld (STOPPED),a
+x_end_common:
     ld hl,$0000
     ld (CURLINE),hl
     ld (GTARG),hl
     ret
 
-; STOP: like END, prints BREAK IN <lineno> first [10C-4c]
+; STOP: like END, prints BREAK IN <lineno> first [10C-4c].  In program
+; mode the next record (this line's link) is saved as the CONT resume
+; point and STOPPED is set; direct-mode STOP is not continuable [10C-4g]
 x_stop_body:
     call isdir
-    jr z,xs_got
+    jr z,xs_direct
+    ld hl,(CURLINE)
+    ld e,(hl)
     inc hl
-    inc hl                   ; skip the record link: lineno at +2
+    ld d,(hl)
+    ld (CONTLN),de          ; resume at the next record (rest of the
+    ld a,$01                ; STOP line is discarded, MS behaviour)
+    ld (STOPPED),a
+    inc hl                  ; lineno at +2
     ld e,(hl)
     inc hl
     ld d,(hl)
     ex de,hl
+    jr xs_got
+xs_direct:
+    xor a
+    ld (STOPPED),a          ; direct STOP cannot be continued
+    ld hl,$0000
 xs_got:
     ld (STEPTMP),hl          ; idle in statements (NEXT is transient)
     ld hl,b_breakmsg
@@ -819,7 +883,29 @@ xs_got:
     ld hl,(STEPTMP)
     call prnum
     call NEWLINE
-    jp x_end_body            ; [10C-4d] shared ending
+    jp x_end_common         ; [10C-4d] shared ending
+
+; CONT: resume after STOP [10C-4g].  No argument; ?SYNTAX when there is
+; nothing to continue (ours; MS prints Can't continue).  Resumes at the
+; saved record via the run loop; a saved link of 0 (STOP on the last
+; line) just returns to the prompt.
+x_cont_body:
+    call curch
+    or a
+    jp nz,b_err             ; CONT takes no argument
+    ld a,(STOPPED)
+    or a
+    jp z,b_err              ; not stopped
+    xor a
+    ld (STOPPED),a
+    ld hl,(CONTLN)
+    ld a,h
+    or l
+    ret z                   ; stopped at the end: back to the prompt
+    ld (CURLINE),hl
+    ld hl,$0000
+    ld (GTARG),hl
+    jp run_loop
 
 ; CLEAR: clear the variables only [10C-4c]
 x_clear_body:
@@ -1400,20 +1486,10 @@ f_vars:                     ; string var load [10C-4e]
     ld d,(hl)
     ld (SPTR),de
     jp fss
-f_arr:                      ; A(i) reference [10C-4e4]
+f_arr:                      ; A(i[,j]) reference [10C-4e4/2-D]
     ld a,e
     ld (VARID),a             ; letter index
-    call advcur              ; past '('
-    call eval_or
-    call nums
-    call ft16               ; HL = index
-    push hl
-    call curch              ; curch clobbers HL [10C-4e3 lesson]
-    cp ')'
-    jp nz,b_err
-    call advcur
-    pop hl
-    call ar_elem            ; HL = &element [10C-4e4]
+    call ar_sub              ; HL = &element (cursor at '(')
     ld de,FACC
     call fmov4
     jp fclr
@@ -1490,10 +1566,11 @@ svarptr:                ; A = letter -> HL = &string descriptor [10C-4e]
     add hl,de
     ret
 
-ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4]
-    add a,a               ; A*4; [base w][count w] at PTOP+VARSZ+STRDSZ
+ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4/2-D]
+    add a,a               ; A*6; [base w][count w][cols w] at
+    ld e,a                ; PTOP+VARSZ+STRDSZ; cols = 0 means 1-D
     add a,a
-    ld e,a
+    add a,e
     ld d,$00
     ld hl,(PTOP)
     add hl,de
@@ -1501,7 +1578,7 @@ ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4]
     add hl,de
     ret
 
-ar_elem:                ; HL = index, VARID set -> HL = &element [10C-4e4]
+ar_elem:                ; HL = index, VARID set -> HL = &element (1-D) [10C-4e4/2-D]
     bit 7,h
     jp nz,b_err           ; negative index
     ld (FTMP),hl          ; index stash: ar_elem is self-contained,
@@ -1516,6 +1593,15 @@ ar_elem:                ; HL = index, VARID set -> HL = &element [10C-4e4]
     inc hl
     ld a,(hl)
     ld b,a                ; BC = count
+    push de               ; save base: the cols check needs E and the
+    inc hl                ; element address below still needs DE
+    ld a,(hl)
+    ld e,a
+    inc hl
+    ld a,(hl)
+    or e
+    pop de                ; pop does not touch flags
+    jp nz,b_err           ; 2-D array referenced with one index [2-D]
     ld a,b
     or c
     jp z,b_err            ; undimensioned [spec]
@@ -1535,6 +1621,100 @@ ae_in:
     add hl,hl
     add hl,de             ; element address
     ret
+
+; ar_sub: VARID set, cursor at '(' -> HL = &element, for A(i) and
+; A(i,j) alike [2-D].  1-D routes through ar_elem; 2-D computes the
+; linear index i*cols+j (j < cols and linear < count together prove
+; i < rows, since count = rows*cols).
+ar_sub:
+    call advcur           ; past '('
+    call eval_or
+    call nums
+    call ft16             ; HL = i
+    bit 7,h
+    jp nz,b_err
+    push hl               ; stash i on the stack: FWRK is float scratch
+                          ; and the second eval_or clobbers it
+    call curch
+    cp ')'
+    jr z,ars_1d
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16             ; HL = j
+    bit 7,h
+    jp nz,b_err
+    ld (FTMP),hl          ; stash j (ar_dptr/curch never touch FTMP)
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    ld a,(VARID)
+    call ar_dptr          ; HL = &descriptor
+    inc hl
+    inc hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)             ; BC = count
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)             ; DE = cols
+    ld a,d
+    or e
+    jp z,b_err            ; 1-D array referenced with two indices
+    ld hl,(FTMP)          ; HL = j
+    or a
+    sbc hl,de
+    jp nc,b_err           ; j >= cols
+    pop hl                ; HL = i
+    push hl               ; sbc below clobbers HL: keep i for the loop
+    or a
+    sbc hl,bc
+    jp nc,b_err           ; i >= count (hence i >= rows too)
+    pop hl                ; HL = i again
+    ; HL = i*cols by repeated addition; i < count <= pool/4 so the
+    ; loop is short and the product cannot overflow 16 bits
+    ld b,h
+    ld c,l                ; BC = i (counter)
+    ld hl,$0000           ; accumulator
+ars_mul:
+    ld a,b
+    or c
+    jr z,ars_madd
+    add hl,de
+    jp c,b_err            ; 16-bit overflow [ours]
+    dec bc
+    jr ars_mul
+ars_madd:
+    ld de,(FTMP)          ; DE = j
+    add hl,de             ; HL = linear = i*cols + j
+    jp c,b_err
+    push hl               ; save linear
+    ld a,(VARID)
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)             ; DE = base
+    inc hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)             ; BC = count
+    pop hl                ; HL = linear
+    or a
+    sbc hl,bc
+    jp nc,b_err           ; linear >= count
+    add hl,bc
+    add hl,hl             ; *4
+    add hl,hl
+    add hl,de             ; + base: element address
+    ret
+ars_1d:
+    call advcur           ; past ')'
+    pop hl                ; HL = i
+    jp ar_elem
 spool:                  ; A = len -> HL = fresh pool block; ?OM [10C-4e]
     ld e,a               ; the block is STRTOP..STRTOP+len and
     ld d,$00             ; STRTOP advances past it [10C-4e2 fix]
@@ -5520,6 +5700,8 @@ clr_vars:
     ld (STRTOP),hl
     ld hl,$0000
     ld (DATPTR),hl          ; data cursor invalid too [10C-4d]
+    xor a
+    ld (STOPPED),a          ; RUN/NEW/CLEAR/edit kill CONT [10C-4g]
     ret
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
