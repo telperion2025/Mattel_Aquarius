@@ -436,6 +436,64 @@ The Tier 1 function set is now complete.  Remaining 10C-4f
 gates: the three period magazine listings and the media oracle
 round-trip vs the real S2 ROM (open since 10C-3).
 
+## 10C-4g design decisions [S 2026-12-04, spec before code]
+
+Closing the last two Tier 1 items: CONT and 2-D arrays.
+
+**CONT.**  New zero-page state in the dormant monitor system area
+(like TAPENM): STOPPED $38C8 (b), CONTLN $38CA (w).  STOP in program
+mode saves the STOP line's link (the next record; the rest of the
+line is discarded, MS behaviour) into CONTLN and sets STOPPED; a
+direct-mode STOP sets STOPPED=0 (not continuable).  END clears
+STOPPED (END is not continuable).  clr_vars also clears STOPPED, so
+RUN/NEW/CLEAR/any program-text edit kill a pending CONT.  CONT takes
+no argument; with STOPPED=0 it is ?SYNTAX (ours; MS prints Can't
+continue); otherwise it clears STOPPED, loads CURLINE from CONTLN
+(link 0 = STOP on the last line: just back to the prompt), zeroes
+GTARG and enters the run loop.  kws_cont joins kwt_stmt (RSTR
+unchanged, so the $80-$CA token contract is untouched).
+
+**2-D arrays.**  Descriptors grow to [base w][count w][cols w]
+(ARDSZ 104 -> 156; POLOFF follows automatically): cols = 0 marks a
+1-D array.  DIM A(m,n): both bounds are full expressions, negative is
+?SYNTAX, a bound > 255 is ?OM (beyond any pool: STRCAP-PROG caps the
+element area at ~740 bytes), count = (m+1)*(n+1), element bytes =
+count*4 with the same STRTOP/STRCAP ?OM guard, elements zeroed at DIM,
+re-DIM still ?SYNTAX.  A(i,j) maps to base + 4*(i*cols+j); the linear
+index is validated (j < cols, i < count, linear < count) and computed
+by repeated addition (i < count <= ~184, so short and overflow-free).
+A(i) on a 2-D array or A(i,j) on a 1-D array is ?SYNTAX.  ar_sub (VARID
+set, cursor at '(') parses A(i) and A(i,j) and is shared by the
+rvalue path f_arr and the assignment path xa_arr; ar_elem stays the
+1-D validator (now also rejecting cols != 0).  String arrays stay
+deferred.
+
+## 10C-4g findings [C 2026-12-04]
+
+CONT and 2-D arrays shipped per spec.  Bank 9152 -> 9433 of 12288
+bytes (2855 free).  Monitor synth.u2 UNCHANGED (sha256 3a7124ec...);
+synth20.u2 re-pinned: sha256 4e3fb7735ccc434dacef04345c18f3b2d62d6
+427e8b9cb02d90b1c5a2e0ed82b, md5 924efd48ee4ae51c449685dbeea1478d;
+synth20.u2.b64 regenerated (single line, no trailing newline).
+Tests: tests/test_stage10c4g.py (CONT, 8 tests),
+tests/test_stage10c4e5.py (2-D arrays, 16 tests), all green; full
+regression sweep green (media skips unchanged).  [C]
+
+Bugs fixed en route:
+
+- Descriptor write missed an `inc hl`: the cols low byte overwrote
+  the count high byte (count read back as 0x040C for DIM A(2,3)).
+- ar_sub's i >= count check used `sbc hl,bc`, which clobbers HL; the
+  multiply loop then ran with the difference (i-count) as the counter
+  and overflowed to ?OM.  i is now re-pushed across the check.
+- The first index must be stashed on the stack, not FWRK: the second
+  eval_or/ft16 clobbers FWRK (float scratch).
+- ar_elem's cols check must not clobber DE: it holds the array base
+  for the final `add hl,de`.  The first version used E for the check
+  and mis-addressed every element read/write after a FOR loop (the
+  stray writes zeroed the descriptor, surfacing as ?SYNTAX on the next
+  reference).  The check now push/pops DE around itself.
+
 ## 10C-4e4 design decisions [S 2026-12-04, spec before code]
 
 Numeric one-dimensional arrays, completing the 10C-4e staged plan.  The memory layout is already reserved (4e design section): 26
