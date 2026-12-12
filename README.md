@@ -6,10 +6,10 @@ Pre-1990 Emulation Campaign; also the demo engine for Dead Silicon Season 1,
 episode 2, and a candidate Rogue port platform.
 
 **Status: 0.99 (pre-release).** The emulator itself is feature-complete
-(stages 0-8, 177 tests), but 1.0 is held back until: (1) the Git-history
-media purge documented in `docs/aquarius/legal-cleanup.md` has been run
-(`tools/purge_media_history.sh`), and (2) a synthetic, freely licensable
-ROM exists so the project ships its own bootable system image
+(stages 0-8, 177 tests). Release gate (1), the Git-history media purge
+documented in `docs/aquarius/legal-cleanup.md`, was completed on
+2026-12-12. 1.0 is still held back until (2) a synthetic, freely
+licensable ROM exists so the project ships its own bootable system image
 (see `docs/aquarius/design-spec.md` for the campaign context).
 
 - Design specification: `docs/aquarius/design-spec.md`
@@ -59,7 +59,7 @@ House conventions: spec before code, [C]/[S]/[TBD] confidence marks,
 Python-first (Numba/Cython escalation only if needed), macOS/Linux targets,
 from-scratch cores, no third-party source in the emulator code.
 
-> **Pressingly outstanding:** historical ROM/cartridge/tape blobs remain
-> in Git history on the remote. The current tree is clean, but the history
-> purge and force-push are still required; see
+> **History purged 2026-12-12:** ROM/cartridge/tape blobs were removed
+> from all branches' Git history and force-pushed. Clones made before
+> that date must be deleted and re-cloned, not pulled; see
 > `docs/aquarius/legal-cleanup.md`.
