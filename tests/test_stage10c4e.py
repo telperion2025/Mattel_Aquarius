@@ -92,7 +92,7 @@ class StringCase(unittest.TestCase):
 
     def test_len_asc(self):
         enter(self.m, 'PRINT LEN("ABC"); ASC("AB")')
-        self.assertIn("3 65", text(self.m))
+        self.assertIn("3  65", text(self.m))
 
     def test_len_empty(self):
         enter(self.m, 'B$="": PRINT LEN(B$);"."')
@@ -104,11 +104,11 @@ class StringCase(unittest.TestCase):
 
     def test_string_relops(self):
         enter(self.m, 'PRINT "A"<"B"; "B"<"A"; "A"<"A"')
-        self.assertIn("-1 0 0", text(self.m))
+        self.assertIn("-1  0  0", text(self.m))
 
     def test_string_eq_var(self):
         enter(self.m, 'A$="HI": PRINT A$="HI"; A$="XY"')
-        self.assertIn("-1 0", text(self.m))
+        self.assertIn("-1  0", text(self.m))
 
     def test_if_string(self):
         enter(self.m, '10 A$="Y": IF A$="Y" THEN PRINT "MATCH"')
@@ -143,7 +143,7 @@ class StringCase(unittest.TestCase):
 
     def test_numeric_regression(self):
         enter(self.m, 'PRINT 2+2; 3*3; 2^3')
-        self.assertIn("4 9 8", text(self.m))
+        self.assertIn("4  9  8", text(self.m))
 
 
 if __name__ == "__main__":

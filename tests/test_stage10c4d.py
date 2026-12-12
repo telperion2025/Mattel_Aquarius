@@ -108,12 +108,12 @@ class DataCase(unittest.TestCase):
         self.program(["10 DATA 9", "20 READ X",
                       "30 RESTORE", "40 READ Y",
                       "50 PRINT X;Y"])
-        self.assertEqual(self.command_output("RUN"), ["9 9"])
+        self.assertEqual(self.command_output("RUN"), ["9  9"])  # [C 2026-12-12] MS trailing space after numbers
 
     def test_07_read_runs_are_independent(self):
         self.program(["10 DATA 8", "20 READ X",
                       "30 READ Y"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX"])
+        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 30"])  # [C 2026-12-12] errors name the line
 
     def test_08_run_resets_datptr(self):
         # within one RUN the cursor stays put (test_07); a fresh RUN
@@ -124,7 +124,7 @@ class DataCase(unittest.TestCase):
 
     def test_09_no_data(self):
         self.program(["10 PRINT 1", "20 READ X"])
-        self.assertEqual(self.command_output("RUN"), ["1", "?SYNTAX"])
+        self.assertEqual(self.command_output("RUN"), ["1", "?SYNTAX IN 20"])  # [C 2026-12-12] errors name the line
 
     def test_10_data_line_inert(self):
         self.program(["10 DATA 1,2,3", "20 PRINT 7"])
@@ -133,7 +133,7 @@ class DataCase(unittest.TestCase):
     def test_11_read_expressions_error(self):
         # DATA items are literals; an expression item is ?SYNTAX
         self.program(["10 DATA X", "20 READ A"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX"])
+        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 20"])  # [C 2026-12-12] errors name the line
 
     # INPUT --------------------------------------------------------------
     def test_12_input_single(self):

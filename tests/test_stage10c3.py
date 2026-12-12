@@ -233,7 +233,7 @@ class TapeCase(unittest.TestCase):
                  for i in range(8)]
         for line in lines:
             enter(self.m, line)
-        self.assertEqual(self.command_output("RUN"), ["?OM"])
+        self.assertEqual(self.command_output("RUN"), ["?OM IN 70"])  # [C 2026-12-12] errors name the line
 
     def test_13_csave_name_errors(self):
         self.assertEqual(self.command_output('CSAVE T'), ["?SYNTAX"])

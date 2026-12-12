@@ -5,8 +5,9 @@ and synth/chargen.py:
 
   synth/dist/synth.u2    8192-byte monitor product ($0000-$1FFF)
   synth/dist/synth2.u5   2048-byte chargen image
-  synth/dist/synth20.u2  20480-byte product: monitor || language bank
-                        (low half $0000-$1FFF, high 12 KB $A000-$CFFF)  [C 2026-12-01]
+  synth/dist/synth24.u2  24576-byte product: monitor || language bank
+                        (low 8 KB $0000-$1FFF, high 16 KB $A000-$DFFF)
+                        [C 2026-12-12; was synth20, 12 KB bank, 2026-12-01]
 
 Run as a module:  python3 -m synth.build
 
@@ -31,15 +32,17 @@ CONTRACT_LABELS = ("putc", "prstr", "newline", "getkey",
                    # cassette timings cannot drift between banks.  Not
                    # address-pinned: the monitor grows by tail-appending,
                    # so these float; only their existence is validated.
-                   "wbyte", "rbyte", "wr_sync", "hunt_sync")
+                   "wbyte", "rbyte", "wr_sync", "hunt_sync",
+                   # [C 2026-12-12] PRINT CHR$(11) clears the screen
+                   "cls")
 CONTRACT_PINS = {"putc": 0x028b, "prstr": 0x0316, "newline": 0x0306}
 INJECT_MARKER = ("; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected "
                  "above this line by")
 
 ROM_SIZE = 8192
 CHARGEN_SIZE = 2048
-LANG_SIZE = 12288            # 12 KB  [C 2026-12-01, 10C-4e2] the 20 KB
-                              # product's language bank ($A000-$CFFF)
+LANG_SIZE = 16384            # 16 KB  [C 2026-12-12] the 24 KB
+                              # product's language bank ($A000-$DFFF)
 LANG_BASE = 0xA000            # bank address (also the bank's org)   [C 2026-11-30]
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,10 +54,10 @@ DIST_DIR = os.path.join(_HERE, "dist")
 def build() -> dict:
     """Assemble and pad the images.
 
-    Returns {"rom", "chargen", "lang", "rom20"} bytes: rom is the 8 KB
+    Returns {"rom", "chargen", "lang", "rom24"} bytes: rom is the 8 KB
     monitor product (byte-identical guarantee), chargen the 2 KB charset,
-    lang the 12 KB language bank ($A000-$CFFF, the BASIC half of the 20 KB
-    product), rom20 = rom || lang the 20 KB product file.  [C 2026-12-01]
+    lang the 16 KB language bank ($A000-$DFFF, the BASIC half of the 24 KB
+    product), rom24 = rom || lang the 24 KB product file.  [C 2026-12-12]
     """
     with open(ASM_PATH, "r", encoding="utf-8") as fh:
         source = fh.read()
@@ -103,7 +106,7 @@ def build() -> dict:
             % (len(bank), LANG_SIZE))
     lang = bytes(bank) + b"\x00" * (LANG_SIZE - len(bank))
     return {"rom": rom, "chargen": chargen, "lang": lang,
-            "rom20": rom + lang}
+            "rom24": rom + lang}
 
 
 def main() -> int:
@@ -111,7 +114,7 @@ def main() -> int:
     os.makedirs(DIST_DIR, exist_ok=True)
     for name, data in (("synth.u2", images["rom"]),
                        ("synth2.u5", images["chargen"]),
-                       ("synth20.u2", images["rom20"])):
+                       ("synth24.u2", images["rom24"])):
         path = os.path.join(DIST_DIR, name)
         with open(path, "wb") as fh:
             fh.write(data)

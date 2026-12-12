@@ -104,7 +104,7 @@ class FloatCase(unittest.TestCase):
         # MS style: a printed number carries a leading space, so
         # adjacent numbers separate themselves [10C-4a]
         toks = self.command_output("PRINT 1+1;2+2")
-        self.assertEqual(toks, ["2 4"])
+        self.assertEqual(toks, ["2  4"])  # [C 2026-12-12] MS trailing space after numbers
 
     # variables --------------------------------------------------------
     def test_06_variable_reread(self):

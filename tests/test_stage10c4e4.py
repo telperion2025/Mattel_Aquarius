@@ -112,7 +112,7 @@ class ArrayCase(unittest.TestCase):
         for line in ["10 DIM A(4)", "20 FOR I=0 TO 4", "30 A(I)=I*I",
                      "40 NEXT I", "50 PRINT A(2);A(4)", "RUN"]:
             enter(self.m, line)
-        self.assertIn(" 4 16", text(self.m))
+        self.assertIn(" 4  16", text(self.m))
 
     def test_run_rerun_works(self):
         # clr_vars kills the descriptors on RUN, so the program's

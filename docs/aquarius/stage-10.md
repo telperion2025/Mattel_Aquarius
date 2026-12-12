@@ -116,8 +116,13 @@ Deferred indefinitely: anything else.
 2. **Media tests:** the Tier 1 statement set, each driven through the
    emulator keyboard, compared against the real ROM's behaviour
    (oracle doctrine; skip-labelled on bare checkouts as usual).
-3. **Book listings:** at least three real period magazine listings
-   type in and RUN correctly.
+3. **Book listings:** at least three original period-style listings
+   (written for this project in the shape of 1983 magazine type-ins,
+   committed under `tests/listings/`) type in through the emulated
+   keyboard and RUN correctly (`tests/test_listings.py`).  Real
+   magazine listings are not committed: they remain under their
+   publishers' copyright.  (Andrew's decision, 2026-12-12 [C],
+   replaces "three real period magazine listings".)
 4. **Determinism:** both synth images rebuild bit-identically.
 5. **Stage 10B:** at least one TOSEC ML title loads and launches from
    the synthetic ROM (target: an Add On Electronics two-tape game;
@@ -317,7 +322,7 @@ float (and string) arrays above the var table with a descriptor
 walk [TBD: exact layout].  This sub-stage re-opens the var-area
 design from 10C-4a.
 
-**10C-4f: gates [TBD].**  Three period magazine listings typed in
+**10C-4f: gates [TBD].**  Three period-style listings (gate 3) typed in
 and RUN; the oracle round-trip gate from 10C-3's open item; error
 message fidelity pass (?SYNTAX/?OM/error strings vs the S2 oracle).
 
@@ -433,7 +438,7 @@ tokens/tapes/stage9, stage1-8/frontends/audio/b2; media skips
 unchanged).  [C]
 
 The Tier 1 function set is now complete.  Remaining 10C-4f
-gates: the three period magazine listings and the media oracle
+gates: the three period-style listings (gate 3) and the media oracle
 round-trip vs the real S2 ROM (open since 10C-3).
 
 ## 10C-4g design decisions [S 2026-12-04, spec before code]
@@ -1385,6 +1390,70 @@ read at any point completes the sync search (the 6-x$FF count is not
 actually required). `tests/test_stage10_tapes.py` characterizes the
 wedge (pc parked in $1b4d-$1b90, no Ok) as a regression marker until
 the hunt resolves it.
+
+## 10C-6: 1.0 release fixes from the listing gate [C 2026-12-12]
+
+Gate 3 was re-worded (Andrew, 2026-12-12): three ORIGINAL period-style
+listings (`tests/listings/guess.bas`, `tables.bas`, `sketch.bas`),
+typed key by key through the emulated keyboard by `tools/type_in.py`
+and checked row by row in `tests/test_listings.py`.  Typing them in
+found the gaps below; each has a regression case in
+`tests/test_stage10_release.py`.
+
+- **REM** was never in the statement table: any program opening with
+  a REM banner stopped with ?SYNTAX.
+- **Variable names** were single letters.  Now MS rules: a letter,
+  then letters/digits, two significant (`SCORE` is `SC`).  A name
+  ends where a reserved word starts (TO THEN STEP GOTO GOSUB AND OR),
+  so crunched `FORI=1TO3` and `IFA<BTHEN` parse.  Names are interned
+  per kind (numeric, string, array/FN) into 26 slots each; the slot
+  is the old letter index, so every VARID-keyed table is unchanged.
+  The tables live at $3900-$399B (the monitor's dormant SAVE/LOAD
+  payload area, like TAPENM).  A 27th name of one kind is ?OM.
+- **FOR/NEXT**: a finished loop returned instead of chaining, so the
+  rest of the line was dropped; `NEXT J,I` added.
+- **PRINT**: trailing `;`/`,` keep the line open; `PRINT:` prints a
+  blank line; `,` tabs to 14-column zones; juxtaposed items
+  (`"S"5`) print as with `;`; a number is followed by a space (MS).
+  STR$ is unchanged (no trailing space).
+- **DEF FN** copied the rest of the line as its body; it now stops at
+  `:`.
+- **X=A(1)** stored into the array's slot: f_arr clobbered VARID, the
+  assignment target.  f_arr now preserves it.
+- **READ** into string variables (quoted or bare DATA items) and
+  array elements; `READ X:stmt` chains (was ?SYNTAX).
+- **INPUT "PROMPT";V**.
+- **String garbage collection**: the pool never reclaimed anything.
+  At a statement boundary with < 64 bytes free, `str_gc` compacts the
+  live blocks (26 string descriptors + 26 array areas) in address
+  order and relocates refs inside each moved block (shared and
+  zero-copy substrings).  No string temporaries are live between
+  statements, so this is safe.
+- **SOUND(duration,period)** drives the 1-bit speaker on $FC
+  (`duration` cycles, each half `period` loop counts), parentheses
+  optional.  It used to start AY channel A (Mini Expander only) and
+  leave it sounding.
+- **Errors** start on a fresh line and name the running line:
+  `?SYNTAX IN 20`, `?OM IN 70`.  Wording stays ours (MS: ?SN ERROR).
+- **PRINT CHR$(11)** clears the screen (the monitor's `cls`, now a
+  contract label).
+- **PSET/PRESET/POINT** use the real 80 x 72 grid: 2 x 3 pixels per
+  cell drawn with chargen mosaics at $A0-$BF/$E0-$FF (bits 5 and 7
+  set; bit 0 TL, 1 TR, 2 ML, 3 MR, 4 BL, 6 BR).  The old 80 x 24
+  version ORed raw bits into the character code and drew
+  punctuation.  [TBD: confirm the mosaic code layout against the S2
+  chargen oracle.]
+
+**Product (Andrew's decision, 2026-12-12):** the fixes outgrew the
+12 KB bank (12306 bytes), so the bank is now 16 KB at $A000-$DFFF and
+the product is `synth24.u2` (24 KB), frontend variant `synth24`.
+The monitor `synth.u2` is byte-identical; `synth2.u5` is re-pinned for
+the mosaics.
+
+**Still open for 1.0:** string arrays (`DIM A$(n)`); program space
+(the store is $3B00-$3F60, about 1.1 KB, against about 1.7 KB for
+stock BASIC on a 4 KB machine, and no use of expansion RAM); gate 1
+(oracle round trip) and gate 2 (media tests) need the real S2 ROM.
 
 ## Open decisions [TBD]
 

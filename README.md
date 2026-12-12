@@ -23,7 +23,13 @@ licensable ROM exists so the project ships its own bootable system image
   `docs/aquarius/stage-9.md`
 - Stage 10 spec (clean-room BASIC, post-0.99 development):
   `docs/aquarius/stage-10.md`; the tokenized BASIC tape format it
-  targets is documented in `docs/aquarius/basic-format.md`
+  targets is documented in `docs/aquarius/basic-format.md`.  The
+  bootable product is `synth24.u2` (8 KB monitor + 16 KB BASIC bank;
+  frontend variant `synth24`); type `CALL A000` at the monitor prompt
+  to start BASIC.
+- Type-in listings: `python3 tools/type_in.py tests/listings/guess.bas
+  --input "50\r20\r37\r"` types a BASIC listing into the synthetic
+  BASIC through the emulated keyboard and prints the screen
 - CI: `.github/workflows/tests.yml` runs the unittest suite on Python
   3.12 and 3.13
 

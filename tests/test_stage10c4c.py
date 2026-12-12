@@ -114,17 +114,17 @@ class FlowCase(unittest.TestCase):
         self.program(["10 GOSUB 100",
                       "100 PRINT \"P\"", "110 GOSUB 100"])
         self.assertEqual(self.command_output("RUN", settle=1200),
-                         ["P", "P", "P", "P", "P", "P", "?OM"])
+                         ["P", "P", "P", "P", "P", "P", "?OM IN 110"])  # [C 2026-12-12] errors name the line
 
     def test_04_return_without_gosub(self):
         self.program(["10 RETURN"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX"])
+        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 10"])  # [C 2026-12-12] errors name the line
 
     def test_05_return_with_for_top(self):
         # the top frame is a FOR frame, not a GOSUB frame
         self.program(["10 FOR I=1 TO 3", "20 RETURN", "30 NEXT",
                       "40 END"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX"])
+        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 20"])  # [C 2026-12-12] errors name the line
 
     def test_06_goto_leaves_frames(self):
         # GOTO unwinds nothing: the GOSUB frame pushed at line 10 stays

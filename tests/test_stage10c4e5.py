@@ -83,7 +83,7 @@ class Array2DCase(unittest.TestCase):
         enter(self.m, "A(0,3)=5")
         enter(self.m, "A(1,0)=9")
         enter(self.m, "PRINT A(0,3);A(1,0)")
-        self.assertIn(" 5 9", text(self.m))
+        self.assertIn(" 5  9", text(self.m))
 
     def test_dim2d_element_in_expression(self):
         enter(self.m, "DIM A(2,2)")
@@ -139,7 +139,7 @@ class Array2DCase(unittest.TestCase):
                      "50 NEXT J", "60 NEXT I", "70 PRINT A(2,3);A(3,0)",
                      "RUN"]:
             enter(self.m, line)
-        self.assertIn(" 23 30", text(self.m))
+        self.assertIn(" 23  30", text(self.m))
 
     def test_1d_still_works(self):
         enter(self.m, "DIM B(4)")

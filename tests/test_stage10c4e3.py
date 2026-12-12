@@ -164,7 +164,7 @@ class StringFunctionsCase(unittest.TestCase):
 
     def test_len_asc_regression(self):
         enter(self.m, 'PRINT LEN("HI"); ASC("A")')
-        self.assertIn("2 65", text(self.m))
+        self.assertIn("2  65", text(self.m))
 
 
 if __name__ == "__main__":

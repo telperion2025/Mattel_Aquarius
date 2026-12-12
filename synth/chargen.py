@@ -9,11 +9,14 @@ chargen, which the video layer reads as glyph[y] bit (7-x) for pixel x):
 
   $00-$1F  blank (control range; the monitor never prints these)
   $20-$7F  5x7 ASCII font, top-aligned in 8 rows, columns 1-5 of 8
-  $80-$BF  quadrant block graphics: low nibble bit n lights quadrant n
+  $80-$9F  quadrant block graphics: low nibble bit n lights quadrant n
            (1 = top-left, 2 = top-right, 4 = bottom-left, 8 = bottom-right)
+  $A0-$BF, $E0-$FF  2 x 3 mosaics (BASIC's PSET grid, 80 x 72): bits 5
+           and 7 set; bit 0 top-left, 1 top-right, 2 middle-left,
+           3 middle-right, 4 bottom-left, 6 bottom-right; $FF is solid
+           [C 2026-12-12; replaced quadrants $A0-$BF and the 75%/solid
+           $E0-$FF]
   $C0-$DF  50% dither patterns
-  $E0-$EF  75% pattern
-  $F0-$FF  solid fill
 
 Glyph row byte: pixel at character column x (0-7) is bit (7-x); the 5x7
 font uses screen columns 1-5, so font column fx (0-4) sets bit (6-fx).
@@ -166,6 +169,21 @@ def _block_glyph(code: int) -> bytes:
     return bytes(out)
 
 
+_MOSAIC_BITS = ((0, 0, 0x01), (0, 1, 0x02), (1, 0, 0x04),
+                (1, 1, 0x08), (2, 0, 0x10), (2, 1, 0x40))
+_MOSAIC_ROWS = ((0, 1, 2), (3, 4), (5, 6, 7))   # 3 / 2 / 3 pixel rows
+
+
+def _mosaic_glyph(code: int) -> bytes:
+    """2 x 3 mosaic: see the module docstring for the bit layout."""
+    out = bytearray(8)
+    for band, side, bit in _MOSAIC_BITS:
+        if code & bit:
+            for y in _MOSAIC_ROWS[band]:
+                out[y] |= 0xF0 if side == 0 else 0x0F
+    return bytes(out)
+
+
 def _dither_glyph(code: int) -> bytes:
     """$C0-$DF 50% checker dither, $E0-$EF 75% pattern, $F0-$FF solid."""
     out = bytearray(8)
@@ -187,11 +205,13 @@ def build_chargen() -> bytes:
     for code in range(0x20, 0x80):
         g = _font_glyph(code)
         out[code * 8:code * 8 + 8] = g
-    for code in range(0x80, 0xC0):
-        g = _block_glyph(code)
-        out[code * 8:code * 8 + 8] = g
-    for code in range(0xC0, 0x100):
-        g = _dither_glyph(code)
+    for code in range(0x80, 0x100):
+        if code & 0xA0 == 0xA0:
+            g = _mosaic_glyph(code)
+        elif code < 0xC0:
+            g = _block_glyph(code)
+        else:
+            g = _dither_glyph(code)
         out[code * 8:code * 8 + 8] = g
     return bytes(out)
 

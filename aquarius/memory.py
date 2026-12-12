@@ -37,12 +37,12 @@ EXP_BASE = 0x4000              # Mini Expander RAM packs             [C]
 LANG_BASE = 0xA000             # [C 2026-11-29] Stage 10: language
                                # bank (second cartridge window) for the
                                # synthetic product's BASIC half
-LANG_SIZE = 0x3000             # 12 KB  [C 2026-12-01, 10C-4e2] ROM grew
-                               # from 8 KB: the 20 KB product puts a 12 KB
-                               # language bank at $A000-$CFFF; the lang
+LANG_SIZE = 0x4000             # 16 KB  [C 2026-12-12] (12 KB from
+                               # 10C-4e2): the 24 KB product puts a 16 KB
+                               # language bank at $A000-$DFFF; the lang
                                # check runs before the cartridge check, so
                                # a mounted language ROM takes precedence
-                               # over the cart slot for $C000-$CFFF
+                               # over the cart slot for $C000-$DFFF
 
 TEXT_COLS = 40                 # 40x24 text                              [C]
 TEXT_ROWS = 24
