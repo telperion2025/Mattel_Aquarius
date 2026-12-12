@@ -185,8 +185,9 @@ operator token) goes TAPELD1 (Press <PLAY>) -> BYTEREAD sync ->
 an inline search for SIX '#' bytes -> a fixed-length fill of the
 DIM'd array until HL==DE. Consequences:
 
-* No "Found:" print on this path, hence no re-entry phase race (see
-  Open issues); termination is by array bound, NOT the 10-zero rule.
+* No "Found:" print on this path, so it never hit the (since
+  resolved, see "Resolved: CLOAD second-sync re-entry") re-entry
+  race; termination is by array bound, NOT the 10-zero rule.
 * The data starts with an in-memory copy bootstrap: `LD HL,($38D8)`,
   a length fixup, then `LD DE,$39B0; LDIR`, i.e. the loaded block
   relocates itself into the expansion RAM before running.
@@ -1303,30 +1304,64 @@ and pinned the bugs to the parse paths.
 
 ## Open issues
 
-**CLOAD second-sync re-entry phase race (fidelity hunt).** BASIC-file
-CLOAD with a 5-6 character tape name WEDGES in the second-sync
-re-entry after printing "Found: <name>": the first sync byte decodes
-$FF, then every byte reads $7F (the start bit is measured as a data
-bit; a false-lock at stop->start boundary pairs). Names of 4
-characters or fewer load fine. This happens for our synthesized
-waveform AND for the ROM's own CSAVE->CLOAD round trip, so it is not
-a waveform-generation bug. The mechanism, read from the S1
-disassembly (interface documentation): ST_CLOAD ($1c39) reads the
-6-byte name, does the RAM compare, prints "Found: " (PSKIPFND $1d0d),
-then $1d51 calls BYTEREAD ($1bce), which re-enters mid-stream via
-BYTEREAD2/CALCLAG ($1b4d/$1b62; count loops ~36T/iter, cp $49 ~ 2628T
-threshold). The wedge is invariant under pre-RETURN timing shifts
-(0-50000 T tested) and whole-frame shifts. A full base-opcode T audit
-against canonical Z80 timing found NO emulator timing bugs. Open
-suspects: interrupt-acceptance T, VRAM contention/waits, DD/FD prefix
-timing, or genuine hardware flakiness beaten by user retries.
-Workarounds in use: patch CAQ names to <=4 chars (the committed
-full-chain test does this), and prefer the CLOAD* path, which has no
-print and no race. BYTEREAD quirk noted while probing: any $00 byte
-read at any point completes the sync search (the 6-x$FF count is not
-actually required). `tests/test_stage10_tapes.py` characterizes the
-wedge (pc parked in $1b4d-$1b90, no Ok) as a regression marker until
-the hunt resolves it.
+No open code issues.  (The CLOAD second-sync re-entry race below was
+resolved 2026-12-12.)
+
+## Resolved: CLOAD second-sync re-entry [C 2026-12-12]
+
+**Symptom.** BASIC-file CLOAD with a 5-6 character tape name wedged
+after printing "Found: <name>": the first second-sync byte decoded $FF,
+then every byte $7F, forever (pc parked in BYTEREAD2/CALCLAG,
+$1b4d-$1b90).  Names of 4 characters or fewer loaded.  Seen for our
+synthesized waveforms and for the ROM's own CSAVE->CLOAD round trip.
+
+**Root cause: cassette input polarity, not timing.**  A bit cell is
+written as OUT levels 0,1,0,1 (four equal halves).  CALCLAG ($1b62)
+waits for port 0, then port 1, then times one high half plus the
+following low half, i.e. rising edge to rising edge, and each call
+consumes exactly one cell.  The emulator fed the written level straight
+to port $FC, so the rising edges sat at h1->h2 and h3->h4 and the
+measured pair was either (h2,h3), inside the cell, or (h4,h1'), which
+straddles two cells.  Which one depends only on where the reader
+(re)enters, and it never changes afterwards.  ST_CLOAD prints the name
+between the last name byte and the second sync; with 5-6 characters
+the print (~12.7 kT measured, all opcode timings correct) ends inside
+the second sync's start cell at h2, the cross-cell phase.  There a
+stop->start or start->data boundary measures 1040+2072 = 3112 T > the
+2628 T threshold, so a lone start cell reads as two 0 bits: $FF frames
+decode as $7F and BYTEREAD's 6 x $FF never matches.
+
+**Fix.** The cassette input stage inverts (`aquarius.ports.
+TAPE_INPUT_INVERTED`, `tape_input_bit`): a cell written 0,1,0,1 reads
+1,0,1,0.  Every rising-edge-to-rising-edge pair is then (h1,h2) or
+(h3,h4) of one cell, so the reader is phase-proof from any entry point,
+which is evidently what the ROM's design relies on.  [S] for the
+circuit itself (no schematic check yet); [C] that it is what the ROM
+needs, and it agrees with MAME's CAQ synthesis, where each tone period
+is a sine that starts positive and so reads 1 then 0.  Past the end of
+a tape the input is silence (tape level 0, port reads 1, as MAME reads
+an idle deck); holding the last written level would leave the port low
+forever and the synth monitor's readbit, which times the final low
+half, never returned (the last BLOAD byte went missing).
+
+The synthetic ROM's own readers need no change: monitor readbit times
+one low half, and low halves are inside a cell in both polarities.
+The reference decoder (`aquarius.cassette._calclag`) now reads port
+levels through the same inversion.
+
+**Consequences.** The "patch CAQ names to <= 4 chars" workaround is no
+longer needed (the full-chain test keeps its patched name so its
+pinned run is unchanged).  Several 10C-3 tape notes (the "one cell
+behind" phase slips, deferring "FOUND:" until after the data) were
+written under the old polarity; they stay valid as defensive design
+but the phase-slip class of bug is gone for the ROM reader.
+
+Tests: `tests/test_stage10_tapes.py` `TestCalclagPhaseProof` (no
+media: the inversion, every CALCLAG entry point measures one cell, and
+second-sync re-entry from every half of the stop bits and sync decodes
+$FF...$00, never $7F; all three fail on the old model) and
+`TestCloadNameLengths` (real S2 ROM: 4, 5 and 6 character names and
+plain CLOAD of a 6-character file all reach Ok and LIST the program).
 
 ## Open decisions [TBD]
 

@@ -210,7 +210,9 @@ class TestPorts(unittest.TestCase):
         bus = AquariusBus(bytes(0x2000), bytes(0x800))
         decode_port_out(bus, CASSETTE_OUT_PORT, 0x01)
         self.assertEqual(bus.speaker_level, 1)
-        self.assertEqual(decode_port_in(bus, CASSETTE_OUT_PORT), bus.tape_level)
+        # the cassette input stage inverts the tape signal [S 2026-12-12]
+        self.assertEqual(decode_port_in(bus, CASSETTE_OUT_PORT),
+                         bus.tape_level ^ 1)
 
 
 class TestKeyboardScan(unittest.TestCase):

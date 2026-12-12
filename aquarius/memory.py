@@ -170,6 +170,12 @@ class AquariusBus:
         pulses = self._tape_in
         while True:
             if self._tape_in_i >= len(pulses):
+                # Past the end of the tape the input is silence (level 0,
+                # which the inverting input stage reads as 1 [S 2026-12-12],
+                # as MAME reads an idle cassette).  Holding the last written
+                # level instead would leave the input low forever and a
+                # reader timing the final low half would never return.
+                self.ear_level = 0
                 break
             if self._tape_in_left == 0:
                 d, lv = pulses[self._tape_in_i]
