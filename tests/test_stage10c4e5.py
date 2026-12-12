@@ -129,9 +129,13 @@ class Array2DCase(unittest.TestCase):
         enter(self.m, "DIM A(1,1)")
         self.assertIn("?SYNTAX", text(self.m))
 
-    def test_string_array_still_deferred(self):
+    def test_string_array_2d(self):
+        # [C 2026-12-12] string arrays are supported now
         enter(self.m, "DIM A$(2,3)")
-        self.assertIn("?SYNTAX", text(self.m))
+        enter(self.m, "A$(2,3)=\"Q\"")
+        enter(self.m, "PRINT A$(2,3)")
+        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertIn("\nQ\n", text(self.m))
 
     def test_run_mode_2d(self):
         for line in ["10 DIM A(3,3)", "20 FOR I=0 TO 3",

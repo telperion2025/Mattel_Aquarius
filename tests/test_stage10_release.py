@@ -18,6 +18,9 @@
   * Errors start on a fresh line and name the running line.
   * PRINT CHR$(11) clears the screen.
   * PSET/PRESET/POINT on the 80 x 72 mosaic grid.
+  * String arrays DIM A$(n) (assign, read back, READ, GC), DIM lists,
+    MS auto-DIM (10) on first use, and two arrays no longer overlap
+    (ar_dptr spaced 6-byte descriptors 2 bytes apart).
 """
 import unittest
 
@@ -135,6 +138,34 @@ class Release(unittest.TestCase):
                        "20 PRINT POINT(10,60);POINT(11,61);POINT(11,62)",
                        "30 PRESET(10,60):PRINT POINT(10,60)"])
         self.assertEqual(rows[:2], ["-1  0 -1", " 0"])
+
+    def test_two_arrays_do_not_overlap(self):
+        self.assertEqual(self.out([
+            "10 DIM A(2),B(2):A(1)=5:B(1)=7:A(2)=9",
+            "20 PRINT A(1);B(1);A(2);B(2)"]),
+            [" 5  7  9  0", "]"])
+
+    def test_auto_dim(self):
+        self.assertEqual(self.out(["10 A(3)=4:B$(10)=\"X\"",
+                                   "20 PRINT A(3);B$(10);A(10)",
+                                   "30 A(11)=1"]),
+                         [" 4 X 0", "?SYNTAX IN 30", "]"])
+
+    def test_string_array(self):
+        self.assertEqual(self.out([
+            "10 DIM N$(3):N$(1)=\"AB\":N$(2)=N$(1)+\"C\":READ N$(3)",
+            "20 PRINT N$(1);N$(2);N$(3);LEN(N$(0))",
+            "30 DATA XY"]),
+            ["ABABCXY 0", "]"])
+
+    def test_string_array_gc(self):
+        self.assertEqual(self.out([
+            "10 DIM K$(2),W$(5):FOR I=0 TO 5",
+            "20 W$(I)=STR$(I)+\"ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ\":NEXT I",
+            "30 FOR J=1 TO 30:T$=STR$(J)+\"QQQQQQQQQQQQQQQQQQQQQQ\":NEXT J",
+            "40 PRINT LEFT$(W$(3),4);LEFT$(W$(5),4);LEFT$(T$,4)"],
+            settle=1500),
+            [" 3ZZ 5ZZ 30Q", "]"])
 
 
 if __name__ == "__main__":

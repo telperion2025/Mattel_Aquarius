@@ -11,7 +11,8 @@ Semantics pinned here [C 2026-12-04, spec in stage-10.md 4e4]:
     ?SYNTAX (our stand-in for MS bad subscript).
   * Re-DIM of a live letter is ?SYNTAX; clr_vars (RUN, NEW,
     program-text change) kills arrays with the descriptors.
-  * String arrays are deferred: A$(...) and DIM A$(n) are
+  * [C 2026-12-12] superseded: string arrays are supported (10C-6).
+  * (was) String arrays are deferred: A$(...) and DIM A$(n) are
     ?SYNTAX this pass.
 
 [S 2026-12-04, spec before code]
@@ -124,10 +125,14 @@ class ArrayCase(unittest.TestCase):
 
     def test_run_clears_direct_arrays(self):
         # a direct DIM dies when RUN clears the variables
+        # [C 2026-12-12] proven via auto-DIM: after RUN, A is
+        # undimensioned again, so A(5) re-dims to (10) and A(5) reads 0
+        # where the DIM A(3) would have rejected index 5
         enter(self.m, "DIM A(3)")
-        for line in ["10 PRINT 1", "RUN", "PRINT A(1)"]:
+        for line in ["10 PRINT 1", "RUN", "PRINT A(5)"]:
             enter(self.m, line)
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertTrue(text(self.m).endswith("PRINT A(5)\n 0\n]"))
 
     # errors
 
@@ -142,7 +147,10 @@ class ArrayCase(unittest.TestCase):
         self.assertIn("?SYNTAX", text(self.m))
 
     def test_undimensioned_reference(self):
+        # [C 2026-12-12] MS auto-DIM: first use dimensions B(10)
         enter(self.m, "PRINT B(1)")
+        self.assertIn(" 0", text(self.m))
+        enter(self.m, "PRINT B(11)")
         self.assertIn("?SYNTAX", text(self.m))
 
     def test_dim_negative_size(self):
@@ -158,16 +166,20 @@ class ArrayCase(unittest.TestCase):
         enter(self.m, "DIM D(500)")
         self.assertIn("?OM", text(self.m))
 
-    # string arrays deferred
+    # string arrays [C 2026-12-12: no longer deferred]
 
-    def test_dim_string_array_rejected(self):
+    def test_dim_string_array(self):
         enter(self.m, "DIM A$(2)")
-        self.assertIn("?SYNTAX", text(self.m))
-
-    def test_string_array_reference_rejected(self):
-        enter(self.m, "DIM A(2)")
+        enter(self.m, "A$(1)=\"HI\"")
         enter(self.m, "PRINT A$(1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertIn("\nHI\n", text(self.m))
+
+    def test_string_array_separate_from_numeric(self):
+        enter(self.m, "DIM A(2)")
+        enter(self.m, "A(1)=5")
+        enter(self.m, "PRINT A$(1);A(1)")
+        self.assertIn("\n 5", text(self.m))
 
 
 if __name__ == "__main__":

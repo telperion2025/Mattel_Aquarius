@@ -184,6 +184,8 @@ GCE     EQU $39A6               ; w  current block end
 GCPTR   EQU $39A8               ; w  &pointer field of the last gc_ref
 GCI     EQU $39AA               ; b  ref index 0..51
 GCX     EQU $39AB               ; b  extent changed flag
+RDKIND  EQU $39AC               ; b  READ target: 0 numeric, 1 string
+GCJ     EQU $39AD               ; w  string GC: element index
 GCLOW   EQU 64                  ; GC when less pool than this is free
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
@@ -489,8 +491,11 @@ kwt_stmt:
 x_dim_body:                 ; DIM A(n) / DIM A(m,n), numeric [10C-4e4/2-D]
     call parse_var
     call curch
-    cp '$'
-    jp z,b_err              ; string arrays deferred [10C-4e4]
+    cp '$'                  ; DIM A$(n): string array [C 2026-12-12];
+    jr nz,xd_nos            ; elements are [len][ptr][pad], zeroed = ""
+    call advcur
+    call curch
+xd_nos:
     cp '('
     jp nz,b_err
     call advcur
@@ -543,6 +548,14 @@ dim_1d:
     inc hl                  ; count = n+1, indices 0..n
     ld de,$0000             ; cols = 0: 1-D
 dim_alloc:                  ; HL = count, DE = cols
+    call dim_mk
+    call curch              ; DIM A(2),B$(3) [C 2026-12-12]
+    cp ','
+    jp nz,es_next
+    call advcur
+    jp x_dim_body
+dim_mk:                     ; allocate VARID's area [C 2026-12-12: a
+                            ; subroutine, so ar_sub can auto-DIM]
     ld (STEPTMP),de         ; stash cols (idle in statements)
     ld b,h
     ld c,l                  ; BC = count
@@ -616,7 +629,7 @@ dim_ok:
     ld c,l
     pop hl                  ; HL = base again [10C-4e4 fix]
     ldir
-    jp es_next
+    ret
 
 
 x_bye_h:                     ; "BYE" alone exits; trailing text is
@@ -669,6 +682,8 @@ xa_str:                      ; A$ = string [10C-4e]
     inc hl
     ld (CURPTR),hl           ; past '$'
     call curch
+    cp '('
+    jr z,xa_sarr             ; A$(i) = string [C 2026-12-12]
     cp '='
     jp nz,b_err
     call advcur
@@ -681,6 +696,10 @@ xa_str:                      ; A$ = string [10C-4e]
     call stdesc             ; RUN: zero-copy into the stored records
     jp es_next
 xa_copy:
+    call s2pool
+    call stdesc
+    jp es_next
+s2pool:                     ; SLEN/SPTR string -> a pool copy (SPTR)
     ld hl,(SPTR)
     push hl                  ; src
     ld a,(SLEN)
@@ -689,8 +708,28 @@ xa_copy:
     ex de,hl                ; DE = dst
     ld c,a                  ; len: set after spool (it clobbers DE)
     pop hl                  ; HL = src
-    call scopy
-    call stdesc
+    jp scopy
+xa_sarr:
+    call ar_sub              ; HL = &element
+    push hl
+    call curch
+    cp '='
+    jp nz,b_err
+    call advcur
+    call eval_or
+    ld a,(STRFL)
+    or a
+    jp z,b_err              ; a number assigned to A$(i)
+    call isdir              ; direct mode: copy out of LBUF
+    call z,s2pool
+    pop hl
+    ld a,(SLEN)
+    ld (hl),a
+    inc hl
+    ld de,(SPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
     jp es_next
 
 ; PRINT items: quoted strings print verbatim, expressions print as
@@ -1043,18 +1082,23 @@ fd_nxt:
 ; READ var[,var...]: pull the next DATA item into each var [10C-4d]
 x_read_body:
     call parse_var
-    call curch              ; target kind [C 2026-12-12]: READ into
-    cp '('                  ; arrays and string vars, as listings do
-    jr nz,xr_t1
-    call ar_sub             ; HL = &element
+    xor a                   ; target kind [C 2026-12-12]: READ into
+    ld (RDKIND),a           ; arrays and string vars, as listings do
+    call curch
+    cp '$'
+    jr nz,xr_t0
+    ld a,$01
+    ld (RDKIND),a
+    call curch
+    call advcur             ; past '$'
+    call curch
+xr_t0:
+    cp '('
+    jr z,xr_t1
+    ld hl,$0000             ; scalar
     jr xr_t2
 xr_t1:
-    cp '$'
-    ld hl,$0000              ; (flags survive the load)
-    jr nz,xr_t2
-    call curch              ; advcur steps from HL
-    call advcur             ; past '$'
-    ld hl,$0001
+    call ar_sub             ; HL = &element (ar_sub steps from HL)
 xr_t2:
     ld (RDTGT),hl
     call savecur
@@ -1074,11 +1118,9 @@ xr_have:
     ld (DATPTR),hl
     ld (CURPTR),hl
     call skipsp
-    ld hl,(RDTGT)
-    dec hl
-    ld a,h
-    or l
-    jr z,xr_str
+    ld a,(RDKIND)
+    or a
+    jr nz,xr_str
     call f_num                ; numeric items are number literals
     jr xr_item
 xr_str:                       ; string item: "quoted" or bare to ','/EOL;
@@ -1127,16 +1169,28 @@ xr_noc:
     ld hl,(CURPTR)
     ld (DATPTR),hl
     ld hl,(RDTGT)             ; store by target kind
-    ld a,h
-    or a
-    jr nz,xr_arr
-    ld a,l
+    ld a,(RDKIND)
     or a
     jr nz,xr_sto_s
+    ld a,h
+    or l
+    jr nz,xr_arr
     call fsto
     jr xr_next
 xr_sto_s:
+    ld a,h
+    or l
+    jr nz,xr_sarr
     call stdesc
+    jr xr_next
+xr_sarr:
+    ld a,(SLEN)
+    ld (hl),a
+    inc hl
+    ld de,(SPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
     jr xr_next
 xr_arr:
     ex de,hl                  ; DE = &element
@@ -1197,6 +1251,9 @@ xi_again:
     jr xi_cont
 xi_str:                      ; INPUT A$: raw line into the pool [10C-4e]
     call advcur
+    call curch
+    cp '('                   ; INPUT A$(i) not supported [C 2026-12-12]
+    jp z,b_err
     call savecur
     ld hl,b_qmsg
     call PRSTR
@@ -1645,11 +1702,27 @@ fv_nofn:
 f_vars:                     ; string var load [10C-4e]
     inc hl
     ld (CURPTR),hl           ; past '$'
-    ld a,(hl)
+    call curch
     cp '('
-    jp z,b_err               ; string arrays deferred [10C-4e4]
+    jr z,f_sarr              ; A$(i) [C 2026-12-12]
     ld a,e
     call svarptr
+    ld a,(hl)
+    ld (SLEN),a
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld (SPTR),de
+    jp fss
+f_sarr:                     ; A$(i[,j]): element = [len][ptr][pad]
+    ld a,(VARID)
+    push af
+    ld a,e
+    ld (VARID),a
+    call ar_sub
+    pop af
+    ld (VARID),a
     ld a,(hl)
     ld (SLEN),a
     inc hl
@@ -1747,8 +1820,9 @@ ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4/2-D]
     ld e,a                ; PTOP+VARSZ+STRDSZ; cols = 0 means 1-D
     add a,a
     add a,e
-    ld d,$00
-    ld hl,(PTOP)
+    ld e,a                ; [C 2026-12-12] was missing: DE stayed A*2, so
+    ld d,$00              ; descriptors 6 bytes long sat 2 apart and a
+    ld hl,(PTOP)          ; second array overwrote the first's count
     add hl,de
     ld de,VARSZ+STRDSZ     ; above the string descriptors [10C-4e4]
     add hl,de
@@ -1803,6 +1877,20 @@ ae_in:
 ; linear index i*cols+j (j < cols and linear < count together prove
 ; i < rows, since count = rows*cols).
 ar_sub:
+    push hl               ; [C 2026-12-12] an undimensioned array is
+    ld a,(VARID)          ; DIM'd (10) on first use, as in MS BASIC
+    call ar_dptr
+    inc hl
+    inc hl
+    ld a,(hl)
+    inc hl
+    or (hl)
+    jr nz,ars_have
+    ld hl,$000b
+    ld de,$0000
+    call dim_mk
+ars_have:
+    pop hl
     call advcur           ; past '('
     call eval_or
     call nums
@@ -1924,9 +2012,8 @@ str_gc:
 gc_outer:
     ld hl,$ffff
     ld (GCP),hl
-    xor a
+    call gc_rst
 gc_f:                       ; lowest live start >= GCCUR
-    ld (GCI),a
     call gc_ref
     jr nc,gc_fn
     ld de,(GCCUR)
@@ -1939,9 +2026,7 @@ gc_f:                       ; lowest live start >= GCCUR
     add hl,bc
     ld (GCE),hl
 gc_fn:
-    ld a,(GCI)
-    inc a
-    cp 52
+    call gc_adv
     jr nz,gc_f
     ld hl,(GCP)
     ld a,h
@@ -1951,8 +2036,8 @@ gc_fn:
 gc_ext:                     ; widen [GCP,GCE) over refs starting inside
     xor a
     ld (GCX),a
+    call gc_rst
 gc_e:
-    ld (GCI),a
     call gc_ref
     jr nc,gc_en
     call gc_in              ; C: GCP <= HL < GCE
@@ -1966,9 +2051,7 @@ gc_e:
     ld a,$01
     ld (GCX),a
 gc_en:
-    ld a,(GCI)
-    inc a
-    cp 52
+    call gc_adv
     jr nz,gc_e
     ld a,(GCX)
     or a
@@ -1983,9 +2066,8 @@ gc_en:
     ld de,(GCDST)
     ldir                    ; BC > 0: every live block has length
     push de                 ; new GCDST
-    xor a
+    call gc_rst
 gc_r:                       ; relocate refs inside the moved block
-    ld (GCI),a
     call gc_ref
     jr nc,gc_rn
     call gc_in
@@ -2001,9 +2083,7 @@ gc_r:                       ; relocate refs inside the moved block
     inc hl
     ld (hl),d
 gc_rn:
-    ld a,(GCI)
-    inc a
-    cp 52
+    call gc_adv
     jr nz,gc_r
     pop hl
     ld (GCDST),hl
@@ -2030,11 +2110,90 @@ gc_in:                      ; C if GCP <= HL < GCE; HL kept
     ld de,(GCE)
     jp gc_cmp
 
-; gc_ref: A = ref 0..51 (0..25 string descs, 26..51 arrays) -> HL =
-; start, BC = length, GCPTR = &pointer field; C if live in the pool
+; Ref iterator: GCI 0..25 string descriptors, 26..51 array areas,
+; 52..77 the elements (GCJ) of string array GCI-52.
+gc_rst:
+    xor a
+    ld (GCI),a
+    ld h,a
+    ld l,a
+    ld (GCJ),hl
+    ret
+gc_adv:                     ; next ref; Z when exhausted
+    ld a,(GCI)
+    cp 52
+    jr c,ga_next
+    sub 52
+    call ga_cnt             ; HL = element count (0: not a string array)
+    ld de,(GCJ)
+    inc de
+    ld (GCJ),de
+    or a
+    sbc hl,de
+    jr c,ga_next
+    jr z,ga_next
+    or $01                  ; NZ: more elements
+    ret
+ga_next:
+    ld a,(GCI)
+    inc a
+    ld (GCI),a
+    ld hl,$0000
+    ld (GCJ),hl
+    cp 78
+    ret
+ga_cnt:                     ; A = array slot -> HL = count, 0 unless A$()
+    ld e,a
+    ld d,$00
+    ld hl,NTARR+1
+    add hl,de
+    add hl,de
+    bit 7,(hl)
+    ld hl,$0000
+    ret z
+    call ar_dptr
+    inc hl
+    inc hl
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
+    ret
+
+; gc_ref: the ref at (GCI,GCJ) -> HL = start, BC = length, GCPTR =
+; &pointer field; C if live in the pool
 gc_ref:
+    ld a,(GCI)
     cp 26
-    jr nc,gr_arr
+    jr c,gr_str
+    cp 52
+    jr c,gr_arr
+    sub 52                  ; string array element
+    push af
+    call ga_cnt
+    ld de,(GCJ)
+    or a
+    sbc hl,de
+    pop bc                  ; B = slot (flags kept)
+    jr c,gr_none
+    jr z,gr_none
+    ld a,b
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)               ; DE = base
+    ld hl,(GCJ)
+    add hl,hl
+    add hl,hl
+    add hl,de               ; HL = &[len][ptr][pad]
+    ld c,(hl)
+    ld b,$00
+    inc hl
+    jr gr_ld
+gr_none:
+    or a
+    ret
+gr_str:
     call svarptr            ; HL = &[len][ptr]
     ld c,(hl)
     ld b,$00
@@ -4316,6 +4475,17 @@ pn_end:
     cp '$'
     jr nz,pn_k1
     ld de,NTSTR
+pn_sp:                      ; A$( is a string array: the array table,
+    inc hl                  ; flagged by bit 7 of c2
+    ld a,(hl)
+    cp ' '
+    jr z,pn_sp
+    cp '('
+    jr nz,pn_k2
+    ld a,(VNAME+1)
+    or $80
+    ld (VNAME+1),a
+    ld de,NTARR
     jr pn_k2
 pn_k1:
     cp '('

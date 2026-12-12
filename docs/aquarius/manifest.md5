@@ -78,3 +78,5 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # been fused onto one line, so neither parsed.)
 ce1994af635a2c51f316fa2bf5502c0d  decoded/roms/synth2.u5
 46bbfe02cdc5ffa5acc58ea49abe9878  decoded/roms/synth24.u2
+# [C 2026-12-12] string arrays, DIM lists, auto-DIM, ar_dptr spacing fix
+e335ce5085c06aa25acc873ed8774f43  decoded/roms/synth24.u2

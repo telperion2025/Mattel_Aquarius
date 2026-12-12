@@ -1444,13 +1444,24 @@ found the gaps below; each has a regression case in
   punctuation.  [TBD: confirm the mosaic code layout against the S2
   chargen oracle.]
 
+- **String arrays** `DIM A$(n)` / `A$(i,j)`: elements are 4-byte
+  [len][ptr][pad] slots in the same element areas, named in the array
+  table with bit 7 of the second name byte set (so `A(` and `A$(` are
+  distinct).  Assignment, reads, READ; `INPUT A$(i)` is not supported
+  (?SYNTAX).  The GC walks string-array elements as refs too.
+- **DIM lists** (`DIM A(2),B$(3)`) and MS **auto-DIM**: an array used
+  before any DIM is dimensioned (10) on first use.
+- **Two arrays overlapped** (PR #1 bug): `ar_dptr` computed 6 x slot
+  but added 2 x slot, so a second array's descriptor overwrote the
+  first's count.
+
 **Product (Andrew's decision, 2026-12-12):** the fixes outgrew the
 12 KB bank (12306 bytes), so the bank is now 16 KB at $A000-$DFFF and
 the product is `synth24.u2` (24 KB), frontend variant `synth24`.
 The monitor `synth.u2` is byte-identical; `synth2.u5` is re-pinned for
 the mosaics.
 
-**Still open for 1.0:** string arrays (`DIM A$(n)`); program space
+**Still open for 1.0:** program space
 (the store is $3B00-$3F60, about 1.1 KB, against about 1.7 KB for
 stock BASIC on a 4 KB machine, and no use of expansion RAM); gate 1
 (oracle round trip) and gate 2 (media tests) need the real S2 ROM.
