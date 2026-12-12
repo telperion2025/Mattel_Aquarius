@@ -1344,10 +1344,29 @@ an idle deck); holding the last written level would leave the port low
 forever and the synth monitor's readbit, which times the final low
 half, never returned (the last BLOAD byte went missing).
 
-The synthetic ROM's own readers need no change: monitor readbit times
-one low half, and low halves are inside a cell in both polarities.
-The reference decoder (`aquarius.cassette._calclag`) now reads port
-levels through the same inversion.
+The synthetic ROM's readers need no change: monitor readbit times one
+low half, and low halves are inside a cell in both polarities.  Its
+WRITER did: the bank's CSAVE left the line at the level wbyte ends on
+(1) through its slow work (the count pass, keyword matching between
+body bytes, tpause), stretching the last stop cell's final half by up
+to ~200 kT.  Under the inverting input that half reads low, so the
+Mattel ROM's CALCLAG in its (h3,h4) phase took it for a start bit and
+readbit blocked through it (the 10C-3 tape tests failed).  The bank
+now writes through `tw_byte`/`tw_sync`, which call the monitor's
+wbyte/wr_sync and then drop the line to 0: an idle low line reads high
+at the port, like silence, and merges with the next start cell's
+leading high half.  Bank-side only, so the monitor image is unchanged
+(synth.u2 sha256 3a7124ec...); synth20.u2 re-pinned: sha256
+58d1dc48cdf9b51095fe07700a5ce4527e073f57e5ff51ddb202b24cedc5f27e,
+md5 982e5c94d75060b39374a4c964d89de8.  The reference decoder
+(`aquarius.cassette._calclag`) now reads port levels through the same
+inversion.
+
+Two unrelated latent bugs surfaced once the decoded synth images were
+present (both tests skip on a bare checkout, so CI never ran them):
+the manifest had lost the newline between the synth.u2 and synth2.u5
+lines, and `AquariusApp.from_directory` still required the synth20
+image to be 16384 bytes (the synth16 size) instead of 20480.
 
 **Consequences.** The "patch CAQ names to <= 4 chars" workaround is no
 longer needed (the full-chain test keeps its patched name so its

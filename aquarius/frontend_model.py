@@ -150,7 +150,7 @@ class AquariusApp:
         # 12 KB language bank above the 8 KB monitor half
         lang_rom = None
         if rom_variant == "synth20":
-            if len(rom) != 16384:
+            if len(rom) != 20480:
                 raise RomError(
                     f"synth20.u2 must be exactly 20480 bytes, got {len(rom)}")
             lang_rom = rom[8192:]
@@ -230,7 +230,7 @@ class AquariusApp:
         chargen = _load_verified(rom_dir, _CHARGEN_FILES[rom_variant], expected)
         lang_rom = None                   # [C 2026-11-29] Stage 10
         if rom_variant == "synth20":
-            if len(rom) != 16384:
+            if len(rom) != 20480:
                 raise RomError(
                     f"synth20.u2 must be exactly 20480 bytes, got {len(rom)}")
             lang_rom = rom[8192:]

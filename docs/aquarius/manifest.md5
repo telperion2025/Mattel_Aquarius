@@ -19,7 +19,8 @@ aba7a0aebf74c46f3e200b0da9d34dc0  resources/roms/nightstalker-1982-mattel.bin
 # decoded into decoded/roms/ by tools/decode_resources.py.  These are
 # the ONLY binaries this repository distributes.
 # Rebuild from source: python3 -m synth.build  (must reproduce these md5s).
-866c93e4de58e9b830c8b9a7d03eb77f  decoded/roms/synth.u2e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
+866c93e4de58e9b830c8b9a7d03eb77f  decoded/roms/synth.u2
+e69a4dafc723aa4281c1d699a2963174  decoded/roms/synth2.u5
 # [C 2026-11-29] Stage 10: the 16 KB product = monitor || language bank
 # [C 2026-11-30] Stage 10C-1: monitor gained the tail GETKEY contract
 # entry and the bank became the expression REPL; synth.u2 and
@@ -69,3 +70,8 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # prf path via CAPPTR/putc_v).  Monitor synth.u2 unchanged; only
 # synth20.u2 is re-pinned
 8a78164bb7af45c34bbb282be2a053d0  decoded/roms/synth20.u2
+# [C 2026-12-12] CLOAD name-length fix: the cassette input now inverts,
+# and the language bank's CSAVE drops the tape line low after every
+# byte (tw_byte/tw_sync).  Monitor synth.u2 unchanged; only synth20.u2
+# is re-pinned
+982e5c94d75060b39374a4c964d89de8  decoded/roms/synth20.u2

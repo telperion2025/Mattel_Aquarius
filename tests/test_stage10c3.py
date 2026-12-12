@@ -35,7 +35,7 @@ from aquarius.cassette import (TapeDeck, byte_frame, sync_block, file_block,
 from synth.build import build
 from synth.tokens import tokenize_body
 
-TPAUSE_T = 160000          # ROM tpause: ~160kT idle at the stop-bit level
+TPAUSE_T = 160000          # ROM tpause: ~160kT idle, line low (tw_byte)
 
 
 def type_key(m, ch, press=8000, release=3500):
@@ -101,7 +101,7 @@ def crafted_tape(name, records):
         for b in (link.to_bytes(2, "little") + num.to_bytes(2, "little")
                   + tok + b"\x00"):
             pulses += byte_frame(b)
-        pulses.append((TPAUSE_T, 1))
+        pulses.append((TPAUSE_T, 0))   # idle low = port high [C 2026-12-12]
     for _ in range(END_ZEROS):
         pulses += byte_frame(0x00)
     return pulses
