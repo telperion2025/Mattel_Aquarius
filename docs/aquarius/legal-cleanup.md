@@ -1,6 +1,14 @@
 # Legal cleanup: purge bundled media from Git history
 
-**Status: PRESSING — release blocker.**  
+**Status: DONE [C 2026-12-12].** History rewritten with git-filter-repo
+on `main` and `vibe/stage10-tier1-finish-92704f` (the PR #1 branch), so
+PR #1's head ref no longer reaches the old commits. 76 -> 73 commits on
+`main` (three media-only commits pruned); both branch tips' trees are
+byte-identical to before the rewrite. `tools/check_media_history.sh`
+passes on a fresh clone of the pushed remote. A pre-purge bundle backup
+is kept outside the repository. Remaining follow-ups: steps 7-8 below
+(GitHub Support cache purge; re-clone notices) and the 24-48 h re-check.
+(Original status: PRESSING — release blocker.)  
 **Objective:** remove every ROM, cartridge, and tape image blob from the
 repository's Git history, not just from the current tree.
 
