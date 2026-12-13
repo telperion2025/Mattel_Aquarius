@@ -48,6 +48,27 @@ def is_keyboard_port(port: int) -> bool:
     return (port & 0xFF) == KEYBOARD_PORT and (port >> 8) in KEYBOARD_COLUMN_MASKS
 
 
+# Cassette input polarity [S 2026-12-12].  The input stage inverts: a bit
+# cell written as OUT levels 0,1,0,1 reads back on port $FC as 1,0,1,0.
+# Evidence: the ROM reader (CALCLAG $1b62) times rising edge to rising
+# edge, i.e. one high half plus the following low half.  On an inverted
+# input every such pair lies inside one bit cell, whatever the phase the
+# reader enters at, which is what makes the post-"Found:" re-entry safe
+# (ST_CLOAD prints the name between the name bytes and the second sync,
+# so the reader re-enters at an arbitrary point).  On a non-inverted input
+# half of the entry points measure a pair that straddles two cells, and
+# CLOAD with a 5-6 character name wedged reading $7F forever.  MAME's CAQ
+# synthesis agrees: each tone period is a sine that starts positive, i.e.
+# reads 1 then 0 at the port.
+TAPE_INPUT_INVERTED = True
+
+
+def tape_input_bit(level: int) -> int:
+    """Port $FC bit 0 for a tape signal level (as written: OUT bit 0)."""
+    level &= 1
+    return level ^ 1 if TAPE_INPUT_INVERTED else level
+
+
 def decode_port_in(bus, port: int) -> int:
     """IN A,(C) decode -> value in A.
 
@@ -64,7 +85,7 @@ def decode_port_in(bus, port: int) -> int:
         # The first tape read arms playback: this is the moment the ROM's
         # tape routines start sampling (nothing else reads $FC).
         bus.arm_tape()
-        return bus.tape_level & 1
+        return tape_input_bit(bus.tape_level)
     if p == VSYNC_PORT:
         # Read = vertical sync (D0).
         return bus.vsync_level & 1
@@ -122,4 +143,5 @@ __all__ = [
     "PRINTER_PORT", "KEYBOARD_PORT", "LOCK_OUT_PORT", "MINI_EXPANDER_BASE",
     "MINI_EXPANDER_SPAN", "AY_SELECT_PORT", "AY_DATA_PORT", "KEYBOARD_COLUMN_MASKS",
     "is_keyboard_port", "decode_port_in", "decode_port_out",
+    "TAPE_INPUT_INVERTED", "tape_input_bit",
 ]

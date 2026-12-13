@@ -141,24 +141,29 @@ def periods(pulses: List[Pulse]) -> List[int]:
 # --------------------------------------------------------------------------
 # Reference decoder: tone pulses -> bytes (models the ROM reader)
 #
-# CALCLAG ($1b62) emulated at half-cycle granularity:
-#   wait input 0, wait input 1 (this is where the phase aligns), then count
-#   one 1-half + the following 0-half; exit at the next rising edge.  Each
-#   call therefore consumes 2 half-cycles past its entry and *preserves* its
-#   phase: entered on a 1-half it measures a pure (h2,h3) cell pair; entered
-#   one half earlier it measures the mixed (h4,h1') cross-cell pair.
-#   A well-formed tape starts with a 0-half after silence, so the reader's
-#   very first call skips only that half and settles into the pure-pair
-#   phase -- verified against the real ROM: it decodes synthesized tapes
-#   of $FF/$00/$80.../$01/$AA/$55 names byte-perfectly.
+# CALCLAG ($1b62) emulated at half-cycle granularity, on PORT levels: the
+# cassette input stage inverts (aquarius.ports.tape_input_bit), so a bit
+# cell written 0,1,0,1 reads 1,0,1,0 [S 2026-12-12].  CALCLAG waits for
+# port 0, waits for port 1 (a rising edge), then counts one 1-half plus the
+# following 0-half and exits at the next rising edge.  Each call therefore
+# consumes one whole bit cell (4 halves).  On the inverted input every
+# rising edge-to-edge pair is (h1,h2) or (h3,h4) of ONE cell, so the reader
+# is phase-proof: wherever it enters, it measures a pure cell pair.  (On a
+# non-inverted input half of the entry points measure the cross-cell pair
+# (h4,h1'), which is how ST_CLOAD wedged after printing a 5-6 character
+# "Found:" name; see docs/aquarius/stage-10.md.)
 # --------------------------------------------------------------------------
 
 def _calclag(hcs: List[Pulse], pos: int) -> Tuple[int, int]:
-    """One CALCLAG call.  Returns (measured_period_T, next_pos)."""
+    """One CALCLAG call.  Returns (measured_period_T, next_pos).
+
+    `hcs` carries tape levels (as written); the reader sees port levels.
+    """
+    from .ports import tape_input_bit
     n = len(hcs)
-    while pos < n and hcs[pos][1] == 1:      # wait input 0
+    while pos < n and tape_input_bit(hcs[pos][1]) == 1:   # wait input 0
         pos += 1
-    while pos < n and hcs[pos][1] == 0:      # wait input 1
+    while pos < n and tape_input_bit(hcs[pos][1]) == 0:   # wait input 1
         pos += 1
     if pos + 1 >= n:
         raise ValueError("waveform exhausted")

@@ -70,6 +70,11 @@ a28403405a2cf7e3fa0652fc8cf6d539  decoded/roms/synth16.u2
 # prf path via CAPPTR/putc_v).  Monitor synth.u2 unchanged; only
 # synth20.u2 is re-pinned
 8a78164bb7af45c34bbb282be2a053d0  decoded/roms/synth20.u2
+# [C 2026-12-12] CLOAD name-length fix: the cassette input now inverts,
+# and the language bank's CSAVE drops the tape line low after every
+# byte (tw_byte/tw_sync).  Monitor synth.u2 unchanged; only synth20.u2
+# is re-pinned
+982e5c94d75060b39374a4c964d89de8  decoded/roms/synth20.u2
 # [C 2026-12-12] 1.0 release fixes (Andrew, 2026-12-12): the language
 # bank grows to 16 KB ($A000-$DFFF), so the product synth20.u2 is now
 # synth24.u2 (24 KB).  The chargen gains 2 x 3 mosaics for PSET at

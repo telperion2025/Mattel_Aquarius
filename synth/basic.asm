@@ -6395,17 +6395,17 @@ rqn_close:
 ; CSAVE body: TAPENM set, wbyte preserves BC
 x_csave:
     call rdqname
-    call wr_sync
+    call tw_sync
     ld hl,TAPENM
     ld b,$06
 csn_loop:
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl
     djnz csn_loop
-    call wr_sync
+    call tw_sync
     ld hl,PROG
     ld (CURLINE),hl          ; VCUR: virtual tokenized cursor = PROG
 csv_loop:
@@ -6448,27 +6448,27 @@ csv_loop:
     add hl,bc                ; link = virtual next-record address
     ld (CURLINE),hl          ; VCUR = link
     ld a,l
-    call wbyte              ; link lo
+    call tw_byte              ; link lo
     ld hl,(CURLINE)
     ld a,h
-    call wbyte              ; link hi
+    call tw_byte              ; link hi
     pop hl                   ; the record
     inc hl
     inc hl                  ; line number field
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl                  ; body
     call csv_tok             ; pass 2: tokenized bytes to tape
     push hl
     xor a
-    call wbyte              ; body terminator
+    call tw_byte              ; body terminator
     pop hl
     inc hl                  ; HL = next ASCII record
     jp csv_loop
@@ -6477,12 +6477,33 @@ cs_tail:
     ld b,$0a
 cst1:
     xor a                     ; wbyte clobbers AF (exits A=$01 after the
-    call wbyte                ; stop bits): re-zero every gap byte [C]
+    call tw_byte              ; stop bits): re-zero every gap byte [C]
     djnz cst1
     ld hl,$0000
     ld (GTARG),hl             ; csv_tok counted into GTARG; a nonzero
     jp es_next                ; value would look like a pending GOTO to
                               ; el_stmt and fire a stray ?SYNTAX [C]
+
+; tw_byte / tw_sync: the monitor's wbyte / wr_sync, then drop the tape
+; line to level 0 until the next byte.  The cassette input inverts, so
+; a low line reads HIGH at the port, the same as silence, and merges
+; with the next start cell's leading high half.  Leaving the line at
+; the level wbyte ends on (1) during CSAVE's slow work (the count pass,
+; keyword matching between body bytes, tpause) stretched the last stop
+; cell's final half by up to ~200kT; a reader timing that half (the
+; Mattel ROM's CALCLAG in its (h3,h4) phase) took it for a start bit,
+; and the monitor's readbit blocked through it.  The bank-side wrapper
+; keeps the monitor image unchanged.  [C 2026-12-12]
+tw_byte:
+    call wbyte
+    xor a
+    out ($fc),a
+    ret
+tw_sync:
+    call wr_sync
+    xor a
+    out ($fc),a
+    ret
 
 ; tpause: idle the tape level ~160kT so an edge-waiting reader can run
 ; O(store) work (detokenize + insert + relink) between records and at
@@ -6508,7 +6529,7 @@ twr:
     jr nz,twr_count
     pop hl
     pop af
-    jp WBYTE
+    jp tw_byte
 twr_count:
     pop hl
     pop af
