@@ -164,6 +164,30 @@ CONTLN  EQU $38CA               ; w  resume record (link of the STOP line) [10C-
 DEFNL   EQU $38CC               ; b  DEF FN function letter [10C-5]
 DEFAL   EQU $38CD               ; b  DEF FN argument letter [10C-5]
 DEFBUF  EQU $38D0               ; 48-byte DEF FN expression buffer [10C-5]
+VNAME   EQU $38CE               ; w  pname scratch: [c1][c2] [C 2026-12-12]
+; Variable-name tables [C 2026-12-12, release listings]: MS-style names
+; (letter, then letters/digits, two significant) are interned per kind
+; into 26 slots each; the slot is the old letter index, so every table
+; keyed by VARID is unchanged.  Entry [c1][c2], c1 = 0 free.  They alias
+; the monitor's SAVE/LOAD payload area DATAST ($3900), dormant while the
+; bank runs (like TAPENM).
+NTNUM   EQU $3900               ; numeric names
+NTSTR   EQU $3934               ; string names (A$)
+NTARR   EQU $3968               ; array (and DEF FN) names
+NTSZ    EQU 156
+RDTGT   EQU $399C               ; w  READ target: 0 num var, 1 A$, else &elem
+GCB     EQU $399E               ; w  string GC: pool base [C 2026-12-12]
+GCDST   EQU $39A0               ; w  next compacted address
+GCCUR   EQU $39A2               ; w  scan floor
+GCP     EQU $39A4               ; w  current block start
+GCE     EQU $39A6               ; w  current block end
+GCPTR   EQU $39A8               ; w  &pointer field of the last gc_ref
+GCI     EQU $39AA               ; b  ref index 0..51
+GCX     EQU $39AB               ; b  extent changed flag
+RDKIND  EQU $39AC               ; b  READ target: 0 numeric, 1 string
+CLRP    EQU $39AF               ; w  CLOAD buffer cursor [C 2026-12-13]
+GCJ     EQU $39AD               ; w  string GC: element index
+GCLOW   EQU 64                  ; GC when less pool than this is free
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
 
@@ -185,8 +209,8 @@ basic:
     ld hl,$0000
     ld (RNDLAST),hl
     ld (RNDLAST+2),hl
-    xor a
-    ld (STOPPED),a          ; cold start: nothing to continue [10C-4g]
+    call clr_vars           ; cold start: vars, names, pool, CONT
+                             ; [C 2026-12-12]; also zeroes STOPPED
 b_loop:
     ld hl,b_prompt
     call PRSTR
@@ -252,7 +276,7 @@ rl_done:
 ; ---------------------------------------------------------------------------
 gt_line:               ; (GTARG) number -> CURLINE record; clears GTARG
     call find_line
-    jp c,b_err               ; missing target
+    jp c,b_ul                ; missing target: ?UL [C 2026-12-13]
     ld (CURLINE),hl
     ld hl,$0000
     ld (GTARG),hl
@@ -330,6 +354,11 @@ rl_end:
 ; ---------------------------------------------------------------------------
 exec_stmt:
 es_top:
+    ld hl,(STRTOP)           ; [C 2026-12-12] pool nearly full at a
+    ld de,STRCAP-GCLOW       ; statement boundary (no string temps
+    or a                     ; live): compact it
+    sbc hl,de
+    call nc,str_gc
     call curch
     or a
     ret z                    ; line exhausted
@@ -398,6 +427,8 @@ kwt_hit:
 ; kwt_stmt: statement keywords -> handlers [10C-4e].  kw matches
 ; whole keywords only, so entry order carries no shadowing.
 kwt_stmt:
+    db 3
+    dw kws_rem, x_data_h     ; REM: inert, rest of line [C 2026-12-12]
     db 5
     dw kws_print, do_print
     db 4
@@ -461,8 +492,11 @@ kwt_stmt:
 x_dim_body:                 ; DIM A(n) / DIM A(m,n), numeric [10C-4e4/2-D]
     call parse_var
     call curch
-    cp '$'
-    jp z,b_err              ; string arrays deferred [10C-4e4]
+    cp '$'                  ; DIM A$(n): string array [C 2026-12-12];
+    jr nz,xd_nos            ; elements are [len][ptr][pad], zeroed = ""
+    call advcur
+    call curch
+xd_nos:
     cp '('
     jp nz,b_err
     call advcur
@@ -515,6 +549,14 @@ dim_1d:
     inc hl                  ; count = n+1, indices 0..n
     ld de,$0000             ; cols = 0: 1-D
 dim_alloc:                  ; HL = count, DE = cols
+    call dim_mk
+    call curch              ; DIM A(2),B$(3) [C 2026-12-12]
+    cp ','
+    jp nz,es_next
+    call advcur
+    jp x_dim_body
+dim_mk:                     ; allocate VARID's area [C 2026-12-12: a
+                            ; subroutine, so ar_sub can auto-DIM]
     ld (STEPTMP),de         ; stash cols (idle in statements)
     ld b,h
     ld c,l                  ; BC = count
@@ -588,7 +630,7 @@ dim_ok:
     ld c,l
     pop hl                  ; HL = base again [10C-4e4 fix]
     ldir
-    jp es_next
+    ret
 
 
 x_bye_h:                     ; "BYE" alone exits; trailing text is
@@ -641,6 +683,8 @@ xa_str:                      ; A$ = string [10C-4e]
     inc hl
     ld (CURPTR),hl           ; past '$'
     call curch
+    cp '('
+    jr z,xa_sarr             ; A$(i) = string [C 2026-12-12]
     cp '='
     jp nz,b_err
     call advcur
@@ -653,6 +697,10 @@ xa_str:                      ; A$ = string [10C-4e]
     call stdesc             ; RUN: zero-copy into the stored records
     jp es_next
 xa_copy:
+    call s2pool
+    call stdesc
+    jp es_next
+s2pool:                     ; SLEN/SPTR string -> a pool copy (SPTR)
     ld hl,(SPTR)
     push hl                  ; src
     ld a,(SLEN)
@@ -661,8 +709,28 @@ xa_copy:
     ex de,hl                ; DE = dst
     ld c,a                  ; len: set after spool (it clobbers DE)
     pop hl                  ; HL = src
-    call scopy
-    call stdesc
+    jp scopy
+xa_sarr:
+    call ar_sub              ; HL = &element
+    push hl
+    call curch
+    cp '='
+    jp nz,b_err
+    call advcur
+    call eval_or
+    ld a,(STRFL)
+    or a
+    jp z,b_err              ; a number assigned to A$(i)
+    call isdir              ; direct mode: copy out of LBUF
+    call z,s2pool
+    pop hl
+    ld a,(SLEN)
+    ld (hl),a
+    inc hl
+    ld de,(SPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
     jp es_next
 
 ; PRINT items: quoted strings print verbatim, expressions print as
@@ -671,6 +739,8 @@ do_print:
     call curch
     or a
     jr z,pr_newline
+    cp ':'                   ; PRINT:PRINT [C 2026-12-12]
+    jr z,pr_newline
     ld de,kwt_pr
     call kwt               ; TAB(/SPC( as print items [10C-5]; no match
     call eval_or             ; falls through with the cursor untouched
@@ -678,6 +748,8 @@ do_print:
     or a
     jr nz,pr_sval
     call prf                 ; MS-style: 1=1 prints -1 [10C-4b]
+                             ; [C 2026-12-13] no trailing space: the
+                             ; S2 oracle prints PRINT 5;-3 as " 5-3"
     jr pr_sep
 pr_sval:
     ld hl,(SPTR)
@@ -699,16 +771,39 @@ pr_sep:
     call curch
     or a
     jr z,pr_newline
+    cp ':'
+    jr z,pr_newline
     cp ';'
     jr z,pr_next
     cp ','
-    jr z,pr_next
-    cp ':'
-    jr z,pr_newline
-    jp b_err
+    jp nz,do_print           ; juxtaposed items: implicit ';' (MS)
+    call pr_zone             ; ',' -> next 14-column zone [C 2026-12-12]
 pr_next:
+    call curch               ; HL = cursor (pr_zone clobbers it)
     call advcur
+    call curch               ; a trailing ';' or ',' keeps the line
+    or a                     ; open (MS) [C 2026-12-12]
+    jp z,es_next
+    cp ':'
+    jp z,es_next
     jp do_print
+pr_zone:                     ; spaces to the next multiple of 14; past
+    ld a,($3881)             ; the last zone a newline.  The S2 oracle
+    cp 14                    ; has two zones (cols 0 and 14) on its 38-
+                             ; column line: PRINT "A","B","C" puts C on
+                             ; the next line [C 2026-12-13, gate 2]
+    jp nc,NEWLINE
+pz_l:
+    ld a,' '
+    call putcb
+    ld a,($3881)
+pz_m:
+    sub 14
+    jr z,pz_done
+    jr nc,pz_m
+    jr pz_l
+pz_done:
+    ret
 pr_newline:
     call NEWLINE
     jp es_next
@@ -794,8 +889,10 @@ gt_target:             ; line number -> (GTARG); ends the line [10C-4d]
     ld (GTARG),hl
     call curch
     or a
-    jp nz,b_err              ; target parse ends the line
-    ret
+    ret z                    ; target ends the line
+    cp ':'                   ; [C 2026-12-13] or the statement: MS
+    ret z                    ; GOSUB 100:END returns to the ':' (S2
+    jp b_err                 ; oracle); GOTO's tail is simply dead
 
 ; GOTO number: sets the pending target; ends the line
 x_goto_body:
@@ -838,11 +935,11 @@ x_return_body:
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err               ; RETURN without GOSUB
+    jp z,b_rg                ; RETURN without GOSUB: ?RG
     call csdown
     ld a,(hl)
     cp $ff
-    jp nz,b_err              ; top frame is a FOR frame
+    jp nz,b_rg               ; top frame is a FOR frame: ?RG
     ld (CSPTR),hl            ; pop
     inc hl
     inc hl
@@ -969,7 +1066,7 @@ find_data:
     or a
     sbc hl,de               ; carry: candidate+4 fits before PTOP
     pop hl
-    jp nc,b_err
+    jp nc,b_od               ; no DATA left: ?OD [C 2026-12-13]
     push hl                  ; candidate stays on the stack
     ld de,kws_data
     ld b,$04
@@ -990,6 +1087,25 @@ fd_nxt:
 ; READ var[,var...]: pull the next DATA item into each var [10C-4d]
 x_read_body:
     call parse_var
+    xor a                   ; target kind [C 2026-12-12]: READ into
+    ld (RDKIND),a           ; arrays and string vars, as listings do
+    call curch
+    cp '$'
+    jr nz,xr_t0
+    ld a,$01
+    ld (RDKIND),a
+    call curch
+    call advcur             ; past '$'
+    call curch
+xr_t0:
+    cp '('
+    jr z,xr_t1
+    ld hl,$0000             ; scalar
+    jr xr_t2
+xr_t1:
+    call ar_sub             ; HL = &element (ar_sub steps from HL)
+xr_t2:
+    ld (RDTGT),hl
     call savecur
     ld hl,(DATPTR)
     ld a,h
@@ -1007,7 +1123,48 @@ xr_have:
     ld (DATPTR),hl
     ld (CURPTR),hl
     call skipsp
-    call f_num                ; DATA items are number literals
+    ld a,(RDKIND)
+    or a
+    jr nz,xr_str
+    call f_num                ; numeric items are number literals
+    jr xr_item
+xr_str:                       ; string item: "quoted" or bare to ','/EOL;
+    call csd                  ; the descriptor points into the record
+    cp '"'                    ; (zero-copy, like A$="..." under RUN)
+    jr nz,xr_bare
+    inc hl
+    ld (SPTR),hl
+    ld c,$00
+xr_q:
+    ld a,(hl)
+    or a
+    jr z,xr_qe
+    inc hl
+    cp '"'
+    jr z,xr_qe
+    inc c
+    jr xr_q
+xr_qe:
+    ld (CURPTR),hl            ; past the closing quote
+    jr xr_sdone
+xr_bare:
+    ld (SPTR),hl
+    ld c,$00
+xr_b:
+    ld a,(hl)
+    or a
+    jr z,xr_be
+    cp ','
+    jr z,xr_be
+    inc hl
+    inc c
+    jr xr_b
+xr_be:
+    ld (CURPTR),hl
+xr_sdone:
+    ld a,c
+    ld (SLEN),a
+xr_item:
     call curch
     cp ','
     jr nz,xr_noc
@@ -1016,13 +1173,39 @@ xr_have:
 xr_noc:
     ld hl,(CURPTR)
     ld (DATPTR),hl
+    ld hl,(RDTGT)             ; store by target kind
+    ld a,(RDKIND)
+    or a
+    jr nz,xr_sto_s
+    ld a,h
+    or l
+    jr nz,xr_arr
     call fsto
+    jr xr_next
+xr_sto_s:
+    ld a,h
+    or l
+    jr nz,xr_sarr
+    call stdesc
+    jr xr_next
+xr_sarr:
+    ld a,(SLEN)
+    ld (hl),a
+    inc hl
+    ld de,(SPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
+    jr xr_next
+xr_arr:
+    ex de,hl                  ; DE = &element
+    ld hl,FACC
+    call fmov4
+xr_next:
     call restcur
     call curch
-    or a
-    ret z                    ; line done
     cp ','
-    jp nz,b_err
+    jp nz,es_next             ; EOL or ':' [C 2026-12-12] (was ret z)
     call advcur
     jp x_read_body
 
@@ -1031,6 +1214,30 @@ xr_noc:
 x_input_body:
     call isdir
     jp z,b_err                ; direct mode: LBUF is the direct line
+    call curch                ; INPUT "PROMPT";V [C 2026-12-12]
+    cp '"'
+    jr nz,xi_again
+xi_pl:
+    inc hl
+    ld a,(hl)
+    or a
+    jp z,b_err
+    cp '"'
+    jr z,xi_pe
+    push hl
+    call PUTC
+    pop hl
+    jr xi_pl
+xi_pe:
+    inc hl
+    ld (CURPTR),hl
+    call curch
+    cp ';'
+    jr z,xi_ps
+    cp ','
+    jp nz,b_err
+xi_ps:
+    call advcur
 xi_again:
     call parse_var
     call curch
@@ -1049,6 +1256,9 @@ xi_again:
     jr xi_cont
 xi_str:                      ; INPUT A$: raw line into the pool [10C-4e]
     call advcur
+    call curch
+    cp '('                   ; INPUT A$(i) not supported [C 2026-12-12]
+    jp z,b_err
     call savecur
     ld hl,b_qmsg
     call PRSTR
@@ -1185,15 +1395,13 @@ x_next_body:
     jr c,xn_novar
     cp 'Z'+1
     jr nc,xn_novar
-    sub 'A'
-    ld (VARID),a
-    call advcur
+    call parse_var           ; VARID = slot [C 2026-12-12]
 xn_have:
     ld hl,(CSPTR)
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err              ; no frames at all
+    jp z,b_nf               ; no frames at all: ?NF
     call csdown
     jr xn_scan
 xn_novar:
@@ -1201,7 +1409,7 @@ xn_novar:
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err              ; NEXT without FOR
+    jp z,b_nf               ; NEXT without FOR: ?NF
     call csdown
     ld a,(hl)
     ld (VARID),a            ; default: the innermost loop's var
@@ -1219,7 +1427,7 @@ xn_scan:
     or a
     sbc hl,de
     pop hl
-    jp c,b_err              ; no matching frame
+    jp c,b_nf               ; no matching frame: ?NF
     ld de,FRAMESZ
     or a
     sbc hl,de
@@ -1318,7 +1526,11 @@ xn_cont:
 xn_pop:
     call csdown
     ld (CSPTR),hl           ; loop finished: pop the frame
-    ret
+    call curch              ; [C 2026-12-12] was ret, which dropped the
+    cp ','                  ; rest of the line after a finished loop;
+    jp nz,es_next           ; NEXT J,I steps the next var in turn
+    call advcur
+    jp x_next_body
 
 ; ---------------------------------------------------------------------------
 ; expression evaluator: recursive descent, values in FACC (MBF,
@@ -1469,26 +1681,23 @@ eval_factor:
     call kwt
 f_var:
     call curch               ; A = the letter again [10C-4e]
-    cp 'A'
-    jp c,b_err
-    cp 'Z'+1
-    jp nc,b_err
-    sub 'A'
-    ld e,a
-    ld d,$00               ; DE = letter index
-    ld hl,(CURPTR)
-    call advcur
+    cp 'F'                   ; FNx( user function [10C-5]
+    jr nz,fv_name
+    inc hl
     ld a,(hl)
+    cp 'N'
+    jr nz,fv_name
+    ld (CURPTR),hl           ; f_fn starts at the 'N'
+    jp f_fn
+fv_name:
+    call pname               ; A = slot [C 2026-12-12]
+    ld e,a
+    ld d,$00
+    call curch
     cp '$'
     jr z,f_vars              ; string variable [10C-4e]
     cp '('
     jr z,f_arr               ; array reference [10C-4e4]
-    cp 'N'
-    jr nz,fv_nofn
-    ld a,e
-    cp 5                     ; 'F': FNx( user function [10C-5]
-    jr nz,fv_nofn
-    jp f_fn
 fv_nofn:
     ld a,e
     call varptr             ; HL = &var
@@ -1498,9 +1707,9 @@ fv_nofn:
 f_vars:                     ; string var load [10C-4e]
     inc hl
     ld (CURPTR),hl           ; past '$'
-    ld a,(hl)
+    call curch
     cp '('
-    jp z,b_err               ; string arrays deferred [10C-4e4]
+    jr z,f_sarr              ; A$(i) [C 2026-12-12]
     ld a,e
     call svarptr
     ld a,(hl)
@@ -1511,10 +1720,30 @@ f_vars:                     ; string var load [10C-4e]
     ld d,(hl)
     ld (SPTR),de
     jp fss
-f_arr:                      ; A(i[,j]) reference [10C-4e4/2-D]
+f_sarr:                     ; A$(i[,j]): element = [len][ptr][pad]
+    ld a,(VARID)
+    push af
     ld a,e
-    ld (VARID),a             ; letter index
+    ld (VARID),a
+    call ar_sub
+    pop af
+    ld (VARID),a
+    ld a,(hl)
+    ld (SLEN),a
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ld (SPTR),de
+    jp fss
+f_arr:                      ; A(i[,j]) reference [10C-4e4/2-D]
+    ld a,(VARID)             ; [C 2026-12-12] keep the caller's target:
+    push af                  ; X=A(1) used to store into A's slot
+    ld a,e
+    ld (VARID),a             ; array slot
     call ar_sub              ; HL = &element (cursor at '(')
+    pop af
+    ld (VARID),a
     ld de,FACC
     call fmov4
     jp fclr
@@ -1596,8 +1825,9 @@ ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4/2-D]
     ld e,a                ; PTOP+VARSZ+STRDSZ; cols = 0 means 1-D
     add a,a
     add a,e
-    ld d,$00
-    ld hl,(PTOP)
+    ld e,a                ; [C 2026-12-12] was missing: DE stayed A*2, so
+    ld d,$00              ; descriptors 6 bytes long sat 2 apart and a
+    ld hl,(PTOP)          ; second array overwrote the first's count
     add hl,de
     ld de,VARSZ+STRDSZ     ; above the string descriptors [10C-4e4]
     add hl,de
@@ -1636,11 +1866,11 @@ ar_elem:                ; HL = index, VARID set -> HL = &element (1-D) [10C-4e4/
     jr nz,ae_cmp
     ld a,l
     cp c
-    jp nc,b_err           ; index >= count
+    jp nc,b_bs            ; index >= count: ?BS
     jr ae_in
 ae_cmp:
     jr c,ae_in            ; index < count
-    jp b_err
+    jp b_bs
 ae_in:
     add hl,hl             ; HL = index*4
     add hl,hl
@@ -1652,6 +1882,20 @@ ae_in:
 ; linear index i*cols+j (j < cols and linear < count together prove
 ; i < rows, since count = rows*cols).
 ar_sub:
+    push hl               ; [C 2026-12-12] an undimensioned array is
+    ld a,(VARID)          ; DIM'd (10) on first use, as in MS BASIC
+    call ar_dptr
+    inc hl
+    inc hl
+    ld a,(hl)
+    inc hl
+    or (hl)
+    jr nz,ars_have
+    ld hl,$000b
+    ld de,$0000
+    call dim_mk
+ars_have:
+    pop hl
     call advcur           ; past '('
     call eval_or
     call nums
@@ -1693,12 +1937,12 @@ ar_sub:
     ld hl,(FTMP)          ; HL = j
     or a
     sbc hl,de
-    jp nc,b_err           ; j >= cols
+    jp nc,b_bs            ; j >= cols: ?BS
     pop hl                ; HL = i
     push hl               ; sbc below clobbers HL: keep i for the loop
     or a
     sbc hl,bc
-    jp nc,b_err           ; i >= count (hence i >= rows too)
+    jp nc,b_bs            ; i >= count (hence i >= rows too)
     pop hl                ; HL = i again
     ; HL = i*cols by repeated addition; i < count <= pool/4 so the
     ; loop is short and the product cannot overflow 16 bits
@@ -1755,6 +1999,241 @@ spool:                  ; A = len -> HL = fresh pool block; ?OM [10C-4e]
     ld (STRTOP),hl
     ex de,hl             ; HL = block start, DE = new top
     ret
+; ---------------------------------------------------------------------------
+; str_gc [C 2026-12-12]: compact the pool.  Live blocks are the 26
+; string descriptors and the 26 array element areas that point into
+; [pool base, STRTOP).  Blocks move down in address order (ldir is safe
+; forward); refs inside a moved block (shared or LEFT$/MID$ zero-copy
+; substrings) are relocated with it.  Run only between statements, so
+; no temporary string is live.
+; ---------------------------------------------------------------------------
+str_gc:
+    ld hl,(PTOP)
+    ld de,POLOFF
+    add hl,de
+    ld (GCB),hl
+    ld (GCDST),hl
+    ld (GCCUR),hl
+gc_outer:
+    ld hl,$ffff
+    ld (GCP),hl
+    call gc_rst
+gc_f:                       ; lowest live start >= GCCUR
+    call gc_ref
+    jr nc,gc_fn
+    ld de,(GCCUR)
+    call gc_cmp             ; C: HL < DE
+    jr c,gc_fn
+    ld de,(GCP)
+    call gc_cmp
+    jr nc,gc_fn
+    ld (GCP),hl
+    add hl,bc
+    ld (GCE),hl
+gc_fn:
+    call gc_adv
+    jr nz,gc_f
+    ld hl,(GCP)
+    ld a,h
+    and l
+    inc a
+    jr z,gc_done            ; none left
+gc_ext:                     ; widen [GCP,GCE) over refs starting inside
+    xor a
+    ld (GCX),a
+    call gc_rst
+gc_e:
+    call gc_ref
+    jr nc,gc_en
+    call gc_in              ; C: GCP <= HL < GCE
+    jr nc,gc_en
+    add hl,bc               ; HL = this ref's end
+    ld de,(GCE)
+    call gc_cmp
+    jr c,gc_en
+    jr z,gc_en
+    ld (GCE),hl
+    ld a,$01
+    ld (GCX),a
+gc_en:
+    call gc_adv
+    jr nz,gc_e
+    ld a,(GCX)
+    or a
+    jr nz,gc_ext
+    ld hl,(GCE)             ; move [GCP,GCE) down to GCDST
+    ld de,(GCP)
+    or a
+    sbc hl,de
+    ld b,h
+    ld c,l
+    ld hl,(GCP)
+    ld de,(GCDST)
+    ldir                    ; BC > 0: every live block has length
+    push de                 ; new GCDST
+    call gc_rst
+gc_r:                       ; relocate refs inside the moved block
+    call gc_ref
+    jr nc,gc_rn
+    call gc_in
+    jr nc,gc_rn
+    ld de,(GCP)
+    or a
+    sbc hl,de
+    ld de,(GCDST)
+    add hl,de               ; new start
+    ex de,hl
+    ld hl,(GCPTR)
+    ld (hl),e
+    inc hl
+    ld (hl),d
+gc_rn:
+    call gc_adv
+    jr nz,gc_r
+    pop hl
+    ld (GCDST),hl
+    ld hl,(GCE)
+    ld (GCCUR),hl
+    jp gc_outer
+gc_done:
+    ld hl,(GCDST)
+    ld (STRTOP),hl
+    ret
+
+gc_cmp:                     ; unsigned HL vs DE: C if HL < DE, Z if
+    push hl                 ; equal; HL kept
+    or a
+    sbc hl,de
+    pop hl
+    ret
+
+gc_in:                      ; C if GCP <= HL < GCE; HL kept
+    ld de,(GCP)
+    call gc_cmp
+    ccf
+    ret nc
+    ld de,(GCE)
+    jp gc_cmp
+
+; Ref iterator: GCI 0..25 string descriptors, 26..51 array areas,
+; 52..77 the elements (GCJ) of string array GCI-52.
+gc_rst:
+    xor a
+    ld (GCI),a
+    ld h,a
+    ld l,a
+    ld (GCJ),hl
+    ret
+gc_adv:                     ; next ref; Z when exhausted
+    ld a,(GCI)
+    cp 52
+    jr c,ga_next
+    sub 52
+    call ga_cnt             ; HL = element count (0: not a string array)
+    ld de,(GCJ)
+    inc de
+    ld (GCJ),de
+    or a
+    sbc hl,de
+    jr c,ga_next
+    jr z,ga_next
+    or $01                  ; NZ: more elements
+    ret
+ga_next:
+    ld a,(GCI)
+    inc a
+    ld (GCI),a
+    ld hl,$0000
+    ld (GCJ),hl
+    cp 78
+    ret
+ga_cnt:                     ; A = array slot -> HL = count, 0 unless A$()
+    ld e,a
+    ld d,$00
+    ld hl,NTARR+1
+    add hl,de
+    add hl,de
+    bit 7,(hl)
+    ld hl,$0000
+    ret z
+    call ar_dptr
+    inc hl
+    inc hl
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a
+    ret
+
+; gc_ref: the ref at (GCI,GCJ) -> HL = start, BC = length, GCPTR =
+; &pointer field; C if live in the pool
+gc_ref:
+    ld a,(GCI)
+    cp 26
+    jr c,gr_str
+    cp 52
+    jr c,gr_arr
+    sub 52                  ; string array element
+    push af
+    call ga_cnt
+    ld de,(GCJ)
+    or a
+    sbc hl,de
+    pop bc                  ; B = slot (flags kept)
+    jr c,gr_none
+    jr z,gr_none
+    ld a,b
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)               ; DE = base
+    ld hl,(GCJ)
+    add hl,hl
+    add hl,hl
+    add hl,de               ; HL = &[len][ptr][pad]
+    ld c,(hl)
+    ld b,$00
+    inc hl
+    jr gr_ld
+gr_none:
+    or a
+    ret
+gr_str:
+    call svarptr            ; HL = &[len][ptr]
+    ld c,(hl)
+    ld b,$00
+    inc hl
+    jr gr_ld
+gr_arr:
+    sub 26
+    call ar_dptr            ; HL = &[base][count][cols]
+    push hl
+    inc hl
+    inc hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)               ; BC = count
+    sla c
+    rl b
+    sla c
+    rl b                    ; BC = count * 4 bytes
+    pop hl
+gr_ld:
+    ld (GCPTR),hl
+    ld a,(hl)
+    inc hl
+    ld h,(hl)
+    ld l,a                  ; HL = start
+    ld a,b
+    or c
+    ret z                   ; unused (NC from or)
+    ld de,(GCB)
+    call gc_cmp
+    ccf
+    ret nc                  ; below the pool: record text or LBUF
+    ld de,(STRTOP)
+    jp gc_cmp               ; C: below STRTOP, live
+
 stdesc:                 ; SLEN/SPTR -> the VARID descriptor [10C-4e]
     ld a,(VARID)
     call svarptr
@@ -2574,13 +3053,8 @@ x_def_body:
     cp '('
     jp nz,b_err
     call advcur
-    call curch
-    sub 'A'
-    jp c,b_err
-    cp 26
-    jp nc,b_err
+    call pname               ; arg slot [C 2026-12-12]
     ld (DEFAL),a
-    call advcur
     call curch
     cp ')'
     jp nz,b_err
@@ -2595,6 +3069,8 @@ x_def_body:
 x_def_cp:
     ld a,(hl)
     or a
+    jr z,x_def_done
+    cp ':'                ; the body ends at ':' (MS) [C 2026-12-12]
     jr z,x_def_done
     ld (de),a
     inc hl
@@ -2730,9 +3206,20 @@ x_on_end:
 ; SOUND pitch,dur: AY-3-8910 channel A tone via ports $F7 (select) / $F6
 ; (data); dur is accepted but the tone stays on [10C-5, ours]
 x_sound_body:
+; SOUND(duration,period) [C 2026-12-12, release listings]: the base
+; Aquarius has no AY (that is the Mini Expander), so SOUND drives the
+; 1-bit speaker on port $FC: `duration` square-wave cycles, each half
+; `period` delay-loop counts.  Blocking, like the stock machine.  The
+; parentheses are optional.  (Was: AY channel A left sounding.)
+    call curch
+    cp '('
+    push af               ; Z: parenthesised
+    jr nz,xs_np
+    call advcur
+xs_np:
     call eval_or
     call nums
-    call ft16u            ; pitch
+    call ft16u            ; duration (cycles)
     push hl
     call skipsp
     ld a,','
@@ -2740,118 +3227,69 @@ x_sound_body:
     jp nz,b_err
     call eval_or
     call nums
-    call ft16u            ; dur
-    pop hl                ; pitch
-    ld a,$00
-    out ($f7),a
-    ld a,l
-    out ($f6),a
-    ld a,$01
-    out ($f7),a
-    ld a,h
-    and $0f
-    out ($f6),a
-    ld a,$08
-    out ($f7),a
-    ld a,$0f
-    out ($f6),a
-    ld a,$07
-    out ($f7),a
-    ld a,$3e
-    out ($f6),a
-    jp es_next
-
-; PSET/PRESET(x,y): 80x24 grid, two horizontal pixels per character cell;
-; the cell byte at $3000+y*40+(x>>1) holds bit0 = left pixel, bit1 = right
-x_pset_body:
-    ld a,$01
-    jr x_pp
-x_preset_body:
-    xor a
-x_pp:                     ; A = 1 set / 0 clear; cursor at '('
-    push af
-    call skipsp
-    call curch
-    cp '('
-    jp nz,b_err
-    call advcur
-    call eval_or
-    call nums
-    call ft16u            ; HL = x
-    ld a,h
-    or a
-    jp nz,b_err
-    ld a,l
-    cp 80
-    jp nc,b_err           ; x >= 80
-    push hl               ; [flag, x]
-    call skipsp
-    ld a,','
-    call chkch
-    jp nz,b_err
-    call eval_or
-    call nums
-    call ft16u            ; HL = y
-    ld a,h
-    or a
-    jp nz,b_err
-    ld a,l
-    cp 24
-    jp nc,b_err           ; y >= 24
-    push hl               ; [flag, x, y]
-    call skipsp
+    call ft16u            ; period
+    ex de,hl              ; DE = period
+    pop bc                ; BC = cycles
+    pop af
+    jr nz,xs_go
+    push bc
+    push de
     call curch
     cp ')'
     jp nz,b_err
     call advcur
-    pop bc                ; BC = y (advcur clobbered HL)
-    ld hl,$3000
-x_pp_yl:
+    pop de
+    pop bc
+xs_go:
+    ld a,d
+    or e
+    jp z,es_next          ; period 0: silence
+xs_cyc:
     ld a,b
     or c
-    jr z,x_pp_yd
-    ld de,40
-    add hl,de
-    dec bc
-    jr x_pp_yl
-x_pp_yd:
-    pop de                ; DE = x; stack: [flag]
-    ld a,e
-    and $01
-    ld c,a                ; C = bit index = x&1 (before the shift)
-    srl d
-    rr e                  ; DE = x>>1
-    add hl,de             ; HL = &cell
-    pop af                ; A = set/clear flag
-    ld b,a                ; B = flag
+    jp z,es_next
     ld a,$01
-    inc c
-x_pp_mk:
-    dec c
-    jr z,x_pp_mkd
-    add a,a
-    jr x_pp_mk
-x_pp_mkd:
-    ld c,a                ; C = mask
-    ld a,b
-    or a
-    jr z,x_pp_clr
-    ld a,(hl)
+    out ($fc),a
+    call xs_wait
+    xor a
+    out ($fc),a
+    call xs_wait
+    dec bc
+    jr xs_cyc
+xs_wait:                  ; DE loop counts; DE kept
+    push de
+xs_w:
+    dec de
+    ld a,d
+    or e
+    jr nz,xs_w
+    pop de
+    ret
+
+; PSET/PRESET(x,y) [C 2026-12-12, release listings]: the Aquarius 80 x 72
+; grid, 2 x 3 pixels per character cell, drawn with the chargen's
+; mosaic codes $A0-$BF/$E0-$FF (bits 5 and 7 set; bit 0 top-left, 1
+; top-right, 2 middle-left, 3 middle-right, 4 bottom-left, 6
+; bottom-right).  A cell that holds a non-mosaic character is taken as
+; empty ($A0) first.  (Was: an 80 x 24 grid ORing raw bits into the
+; character code, which drew punctuation.)
+x_pset_body:
+    call pp_cell          ; HL = &cell, C = mask, A = mosaic code
     or c
     ld (hl),a
     jp es_next
-x_pp_clr:
+x_preset_body:
+    call pp_cell
+    ld b,a
     ld a,c
     cpl
-    ld c,a
-    ld a,(hl)
-    and c
+    and b
     ld (hl),a
     jp es_next
 
-; POINT(x,y): -1 when the pixel is set, 0 otherwise [10C-5]
-fpoint:
-    call skipsp
+; pp_cell: "(x,y)" at the cursor -> HL = &cell, C = pixel mask, A =
+; the cell's mosaic code (non-mosaic characters read as $A0)
+pp_cell:
     call curch
     cp '('
     jp nz,b_err
@@ -2877,42 +3315,68 @@ fpoint:
     or a
     jp nz,b_err
     ld a,l
-    cp 24
+    cp 72
     jp nc,b_err
-    ld b,h
-    ld c,l                ; BC = y (before advcur clobbers HL)
-    call skipsp
+    push hl
     call curch
     cp ')'
     jp nz,b_err
     call advcur
-    ld hl,$3000
-fpoint_yl:
-    ld a,b
-    or c
-    jr z,fpoint_yd
-    ld de,40
-    add hl,de
-    dec bc
-    jr fpoint_yl
-fpoint_yd:
-    pop de
+    pop bc                ; C = y
+    ld b,$00              ; B = row (y / 3), C = y mod 3
+pp_div:
+    ld a,c
+    cp 3
+    jr c,pp_dd
+    sub 3
+    ld c,a
+    inc b
+    jr pp_div
+pp_dd:
+    ld a,c
+    add a,a               ; 2 * (y mod 3)
+    pop de                ; E = x
+    ld c,a
     ld a,e
     and $01
-    ld c,a                ; bit index = x&1
-    srl d
-    rr e
+    add a,c               ; A = pixel index 0..5
+    push de
+    ld e,a
+    ld d,$00
+    ld hl,pp_masks
     add hl,de
-    ld a,$01
-    inc c
-fpoint_mk:
-    dec c
-    jr z,fpoint_mkd
-    add a,a
-    jr fpoint_mk
-fpoint_mkd:
-    ld c,a                ; C = mask
+    ld c,(hl)             ; C = mask
+    pop de
+    srl e                 ; E = x / 2
+    ld hl,$3000
+    ld a,b
+    or a
+pp_row:
+    jr z,pp_rd
+    push de
+    ld de,40
+    add hl,de
+    pop de
+    dec b
+    jr pp_row
+pp_rd:
+    ld d,$00
+    add hl,de             ; HL = &cell
     ld a,(hl)
+    ld b,a
+    and $a0
+    cp $a0
+    ld a,b
+    ret z                 ; already a mosaic code
+    ld a,$a0
+    ret
+pp_masks:
+    db $01,$02,$04,$08,$10,$40
+
+; POINT(x,y): -1 when the pixel is set, 0 otherwise [10C-5]
+fpoint:
+    call skipsp
+    call pp_cell
     and c
     jr z,fpoint_0
     ld hl,c_mone          ; POINT set: -1 (MS convention)
@@ -3049,6 +3513,8 @@ putc_v:                 ; PUTC with optional STR$ capture [10C-4f]
 putc_v_pass:
     pop hl
     pop af
+    cp $0b                ; CHR$(11) clears the screen, as on the
+    jp z,CLS              ; stock machine [C 2026-12-12]
     jp PUTC
 
 ; kwt_fn: function keywords -> handlers [10C-4e]
@@ -3399,6 +3865,7 @@ f_num:                      ; literal [digits][. digits] -> FACC
     ld (FPRN+4),a
     ld (FPRN+5),a
     ld (FPRN+6),a
+    ld (FPRN+7),a          ; decimal exponent (E part) [C 2026-12-13]
 f_num_entry:               ; [10C-4f] a leading '-' negates the result
     call csd               ; (VAL); expression literals never reach
     cp '-'                 ; f_num on a '-', so this is VAL-only
@@ -3454,21 +3921,112 @@ f_nend:
     ld a,(FPRN+4)
     or a
     jp z,b_err             ; no digits at all
-    ld a,(FPRN+6)
-    or a
+    ; [C 2026-12-13] gate 2: an exponent part E[+|-]digits, as the S2
+    ; oracle reads 1E10 and 1E-5.  An E not followed by a digit is
+    ; left alone (it starts a name).
+    call csd
+    cp 'E'
+    jr nz,f_nsc
+    inc hl
+    ld a,(hl)
+    ld b,$00                ; exponent sign
+    cp '+'
+    jr z,f_ne1
+    cp '-'
+    jr nz,f_ne2
+    inc b
+f_ne1:
+    inc hl
+    ld a,(hl)
+f_ne2:
+    sub '0'
+    jr c,f_nsc
+    cp $0a
+    jr nc,f_nsc
+    ld c,$00                ; exponent value
+f_ne3:
+    ld a,(hl)
+    sub '0'
+    jr c,f_ne4
+    cp $0a
+    jr nc,f_ne4
+    ld d,a
+    ld a,c
+    cp $0d
+    jr nc,f_ne3c            ; past 2 digits' worth: hold (overflows anyway)
+    add a,a
+    ld e,a
+    add a,a
+    add a,a
+    add a,e
+    add a,d
+    ld c,a                  ; C = C*10 + digit
+f_ne3c:
+    inc hl
+    jr f_ne3
+f_ne4:
+    ld (CURPTR),hl
+    ld a,c
+    dec b
+    jr nz,f_ne5
+    cpl
+    inc a                   ; (NEG; asm.py has no NEG)
+f_ne5:
+    ld (FPRN+7),a
+f_nsc:                      ; scale by 10^(E - fraction digits)
+    call f_net
     jp z,fclr               ; numeric literal [10C-4e]
-    ld (FPRN+6),a
-f_n3:
-    ld hl,FACC
-    ld de,FOP
-    call fmov4             ; FOP = value
-    call mv_ca
-    call fdiv               ; FACC = value / 10
-    ld a,(FPRN+6)
-    dec a
-    ld (FPRN+6),a
-    jr nz,f_n3
+    call fsc10
     jp fclr                 ; numeric literal [10C-4e]
+; fsc10 [C 2026-12-13]: FACC *= 10^C (B = 0) or /= 10^C (B = 1), C > 0.
+; 10^C is built exactly (through 10^10) and applied in ONE multiply or
+; divide, so the result is rounded once, not once per digit.
+fsc10:
+    push bc
+    call fpush              ; the value (clobbers BC/DE/HL)
+    ld hl,$0006             ; [ret-of-fpush gone] SP: lo, hi, bc
+    add hl,sp
+    dec hl
+    dec hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)               ; BC back from under the float
+    push bc
+    ld hl,pf_cone
+    ld de,FACC
+    call fmov4              ; FACC = 1
+    pop bc
+fs_l:                       ; FACC = 10^C; fmul clobbers BC and the
+    push bc                 ; FPRN scratch, so the count rides the stack
+    call mv_co
+    call fmul
+    pop bc
+    dec c
+    jr nz,fs_l
+    ld a,b                  ; direction
+    pop bc                  ; FOP = the pushed value
+    pop de
+    ld (FOP),bc
+    ld (FOP+2),de
+    pop bc                  ; the saved BC
+    or a
+    jp z,fmul               ; value * 10^C
+    jp fdiv                 ; value / 10^C
+f_net:                      ; A = C = |E - digits|, B = 1 if negative;
+    ld a,(FPRN+6)           ; Z when zero
+    ld b,a
+    ld a,(FPRN+7)
+    sub b
+    ld b,$00
+    bit 7,a
+    jr z,f_nt1
+    cpl
+    inc a                   ; (NEG; asm.py has no NEG)
+    inc b
+f_nt1:
+    ld c,a
+    or a
+    ret
 
 ; ---------------------------------------------------------------------------
 ; boolean layers [S/C 2026-11-30, 10C-4b]: MS precedence
@@ -3973,16 +4531,150 @@ fsto:                 ; FACC -> the VARID variable [10C-4d]
     ld hl,FACC
     jp fmov4
 
-parse_var:             ; var letter at cursor -> VARID; cursor past [10C-4d]
+parse_var:             ; var name at cursor -> VARID; cursor past [10C-4d]
+    call pname
+    ld (VARID),a
+    ret
+; pname [C 2026-12-12]: MS names -- a letter, then letters/digits, two
+; significant; a name ends where a reserved word starts, so FORI=ATOB
+; reads A.  Kind from the next char: '$' string, '(' array, else
+; numeric.  Interns (c1,c2) into that kind's table: A = slot.  VARID
+; is NOT touched: f_var runs inside assignment RHS/subscripts, where
+; VARID still holds the target.
+pname:
     call curch
     cp 'A'
     jp c,b_err
     cp 'Z'+1
     jp nc,b_err
-    sub 'A'
-    ld (VARID),a
-    call advcur
+    ld (VNAME),a
+    xor a
+    ld (VNAME+1),a
+    inc hl
+pn_l:
+    call isresv            ; Z: a reserved word starts here
+    jr z,pn_end
+    ld a,(hl)
+    call isaln
+    jr nc,pn_end
+    ld a,(VNAME+1)
+    or a
+    jr nz,pn_skip          ; third+ chars are not significant
+    ld a,(hl)
+    ld (VNAME+1),a
+pn_skip:
+    inc hl
+    jr pn_l
+pn_end:
+    ld (CURPTR),hl
+    call curch
+    ld de,NTNUM
+    cp '$'
+    jr nz,pn_k1
+    ld de,NTSTR
+pn_sp:                      ; A$( is a string array: the array table,
+    inc hl                  ; flagged by bit 7 of c2
+    ld a,(hl)
+    cp ' '
+    jr z,pn_sp
+    cp '('
+    jr nz,pn_k2
+    ld a,(VNAME+1)
+    or $80
+    ld (VNAME+1),a
+    ld de,NTARR
+    jr pn_k2
+pn_k1:
+    cp '('
+    jr nz,pn_k2
+    ld de,NTARR
+pn_k2:
+    ld b,$00                ; slot
+pn_s:
+    ld a,(de)
+    or a
+    jr z,pn_new             ; first free entry: allocate it
+    ld hl,VNAME
+    cp (hl)
+    jr nz,pn_nx
+    inc de
+    ld a,(de)
+    dec de
+    inc hl
+    cp (hl)
+    jr z,pn_hit
+pn_nx:
+    inc de
+    inc de
+    inc b
+    ld a,b
+    cp 26
+    jr nz,pn_s
+    jp b_om                 ; 27th name of a kind
+pn_new:
+    ld hl,(VNAME)           ; L = c1, H = c2
+    ex de,hl
+    ld (hl),e
+    inc hl
+    ld (hl),d
+pn_hit:
+    ld a,b
     ret
+
+isresv:                 ; Z if a reserved word starts at HL; HL kept
+    ld de,rsvtab
+ir_w:
+    ld a,(de)
+    or a
+    jr z,ir_no
+    ld b,a
+    inc de
+    push hl
+ir_c:
+    ld a,(de)
+    cp (hl)
+    jr nz,ir_miss
+    inc de
+    inc hl
+    djnz ir_c
+    pop hl
+    xor a
+    ret
+ir_miss:
+    pop hl
+    ld a,e
+    add a,b
+    ld e,a
+    jr nc,ir_w
+    inc d
+    jr ir_w
+ir_no:
+    inc a                   ; A = 1, NZ
+    ret
+
+isaln:                  ; C if A is a letter or digit
+    cp '0'
+    jr c,ia_no
+    cp '9'+1
+    ret c
+    cp 'A'
+    jr c,ia_no
+    cp 'Z'+1
+    ret
+ia_no:
+    or a
+    ret
+
+; words that end a name (the MS cruncher would have tokenized them)
+rsvtab:
+    db 4,"THEN"
+    db 4,"STEP"
+    db 4,"GOTO"
+    db 5,"GOSUB"
+    db 2,"TO"
+    db 3,"AND"
+    db 2,"OR"
+    db 0
 
 varptr:                ; A = letter index -> HL = PTOP + A*4
     add a,a
@@ -4119,7 +4811,7 @@ fa_sign:
     ld a,(FWRK)
     inc a
     cp $ff
-    jp z,b_err           ; exponent overflow: ?SYNTAX [S]
+    jp z,b_ov            ; exponent overflow: ?OV [C 2026-12-13]
     ld (FWRK),a
 fa_store:
     ld a,d
@@ -4455,12 +5147,12 @@ fm_p1:
 fm_zero:
     jp fzero
 fm_ovf:
-    jp b_err
+    jp b_ov                 ; ?OV [C 2026-12-13]
 
 fdiv:                  ; FACC = FOP / FACC
     ld a,(FACC)
     or a
-    jp z,b_err          ; division by zero: ?SYNTAX [S 2026-11-30]
+    jp z,b_dz           ; division by zero: ?/0 [C 2026-12-13]
     ld a,(FOP)
     or a
     jp z,fd_zero
@@ -5110,179 +5802,163 @@ pf_pos:                         ; MS style: a leading space for positives
     ld a,' '
     call putc_v
 pf_class:
-    call fsave                 ; FTMP = |v|
-    ld hl,pf_c1e8
+    ; [C 2026-12-13] gate 2, MS rules as the S2 oracle prints them:
+    ; scale |v| into [1e5, 1e6), round to six digits, then print fixed
+    ; when the leading digit's power P is -2..5, else d.dddddE+xx.
+    call fpush                 ; |v| kept: the loops below only find k
+    xor a
+    ld (FPRN+7),a              ; scale count k (signed)
+pf_up:                         ; v < 1e5: v *= 10, k--
+    call fsave
+    ld hl,pf_c1e5
     ld de,FOP
     call fmov4
-    call fcmp                  ; 1e8 vs v: C|Z iff v >= 1e8
-    jp c,pf_eform
-    jp z,pf_eform
-    ld hl,pf_c001
-    ld de,FOP
-    call fmov4
-    call fcmp                  ; 0.01 vs v: C|Z iff v >= 0.01
-    jr c,pf_fixed
-    jr z,pf_fixed
-    jp pf_eform
-pf_fixed:
-    call fload                 ; FACC = |v|
-    xor a
-    ld (FPRN+6),a
-    call ft32                  ; DE:HL = integer part
-    ld a,d
-    or e
-    or h
-    or l
-    jr z,pf_frac_only
-    ld a,l
-    ld (FWRK),a
-    ld a,h
-    ld (FWRK+1),a
-    ld a,e
-    ld (FWRK+2),a
-    ld a,d
-    ld (FWRK+3),a
-    call pf_int
-    call fl32                  ; FACC = integer part as a float
-    call mv_to
-    call fsub                  ; FACC = v - int = fraction
-    ld a,(FPRN+6)
-    cp $06
-    jp nc,pf_done              ; six significant digits used up
-    ld e,a
-    ld a,$06
-    sub e
-    ld b,a                     ; fraction digit budget
-    call pf_frac
-pf_done:
-    ret
-pf_frac_only:
-    ld b,$06
-    call pf_frac
-    ret
-
-; pf_frac: B = digit budget, FACC = f; digits land in FPRN.  The
-; count and budget live in TMPFR/TMPFR+1 (find/store scratch,
-; PRINT) because ft16, fl16, fadd and fmul all clobber BC.
-; [C 2026-11-30]
-pf_frac:
-    xor a
-    ld (TMPFR),a               ; digits produced
-    ld a,b
-    ld (TMPFR+1),a             ; budget
-pf_fr1:
+    call fcmp                  ; C|Z iff v >= 1e5
+    jr c,pf_dn0
+    jr z,pf_dn0
+    call fload
     call mv_co
-    call fmul                  ; FACC = f * 10
-    call fsave                 ; FTMP = f * 10
-    call ft16                  ; HL = digit
-    push hl
-    call fl16                  ; FACC = digit as a float
+    call fmul
+    ld hl,FPRN+7
+    dec (hl)
+    jr pf_up
+pf_dn0:
+    call fload
+pf_dn:                         ; v >= 1e6: v /= 10, k++
+    call fsave
+    ld hl,pf_c1e6
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; C|Z iff v >= 1e6
+    jr c,pf_dv
+    jr nz,pf_rnd
+pf_dv:
     call mv_to
-    call fsub                  ; FACC = f*10 - digit
-    pop hl
-    ld a,l
-    add a,'0'
-    ld (TMPCUR),a              ; digit char stash (idle store scratch)
-    ld a,(TMPFR)
-    ld e,a
+    call mv_ca
+    call fdiv                  ; FACC = v / 10
+    ld hl,FPRN+7
+    inc (hl)
+    jr pf_dn
+pf_rnd:                        ; FACC = |v| * 10^-k in ONE rounding
+    pop bc                     ; (fsc10); repeated *10 drifted by up
+    pop de                     ; to half a unit at the sixth digit
+    ld (FACC),bc               ; (RND's .595428 printed .595429)
+    ld (FACC+2),de
+    ld a,(FPRN+7)
+    or a
+    jr z,pf_r1
+    ld b,$01                   ; k > 0: divide by 10^k
+    ld c,a
+    bit 7,a
+    jr z,pf_r0
+    cpl
     inc a
-    ld (TMPFR),a               ; count++
-    ld d,$00
-    ld hl,FPRN
-    add hl,de
-    ld a,(TMPCUR)
-    ld (hl),a
-    ld a,(TMPFR)
-    ld e,a
-    ld a,(TMPFR+1)
-    cp e
-    jr z,pf_fr_trim            ; budget spent
-    jr c,pf_fr_trim
-    ld a,(FACC)
-    or a
-    jp z,pf_fr_trim            ; exact: remainder zero
-    jp pf_fr1
-pf_fr_trim:
-    ld a,(TMPFR)
-    or a
-    ret z
+    ld c,a
+    dec b                      ; k < 0: multiply by 10^-k
+pf_r0:
+    call fsc10
+pf_r1:
+    ld hl,pf_chalf
+    ld de,FOP
+    call fmov4
+    call fadd                  ; v + 0.5
+    call ft32                  ; DE:HL = six-digit mantissa
+    ld a,e
+    cp $0f
+    jr c,pf_six                ; < $0F0000
+    jr nz,pf_carry
+    ld a,h
+    cp $42
+    jr c,pf_six
+    jr nz,pf_carry
+    ld a,l
+    cp $40
+    jr c,pf_six
+pf_carry:                      ; rounded up to 1000000: 100000, k++
+    ld hl,FPRN+7
+    inc (hl)
+    ld de,$0001
+    ld hl,$86a0
+pf_six:
+    ld a,$06
+pf_dg:                         ; six digits into FPRN+0..5
+    push af
+    call pf_udiv10             ; A = remainder (clobbers BC)
+    add a,'0'
     ld b,a
-pf_fr2:
-    dec b
-    ld d,$00
-    ld e,b
+    pop af
+    dec a
+    push de
+    push hl
     ld hl,FPRN
+    ld e,a
+    ld d,$00
+    add hl,de
+    ld (hl),b
+    pop hl
+    pop de
+    or a
+    jr nz,pf_dg
+    ld a,$06                   ; n = significant digits (trailing zeros
+pf_tz:                         ; dropped, at least one)
+    ld (FPRN+6),a
+    cp $01
+    jr z,pf_fmt
+    ld hl,FPRN-1
+    ld e,a
+    ld d,$00
     add hl,de
     ld a,(hl)
     cp '0'
-    jr nz,pf_fr_print
-    ld a,b
-    or a
-    ret z                     ; all zeros: no decimal point
-    jr pf_fr2
-pf_fr_print:
+    jr nz,pf_fmt
+    ld a,(FPRN+6)
+    dec a
+    jr pf_tz
+pf_fmt:
+    ld a,(FPRN+7)
+    add a,$05
+    ld (FPRN+7),a              ; P = power of the leading digit
+    add a,$02
+    cp $08
+    jr nc,pf_eform             ; outside -2..5: E form
+    ld a,(FPRN+7)
+    bit 7,a
+    jr nz,pf_fxneg
+    ld c,$00                   ; P >= 0: integer digits 0..P
+pf_fx1:
+    call pf_dig
+    ld a,(FPRN+7)
+    cp c
+    jr z,pf_fx2
+    inc c
+    jr pf_fx1
+pf_fx2:
+    inc c
+    ld a,(FPRN+6)
+    dec a
+    cp c
+    ret c                      ; no fraction digits
     ld a,'.'
     call putcb
-    ld c,$00
-pf_fr3:
-    ld d,$00
-    ld e,c
-    ld hl,FPRN
-    add hl,de
-    ld a,(hl)
+    jr pf_tl
+pf_fxneg:                      ; P = -1 or -2: .d or .0d
+    ld a,'.'
     call putcb
-    ld a,c
-    cp b
-    jr z,pf_fr4
-    inc c
-    jr pf_fr3
-pf_fr4:
-    ret
-
-; pf_int: DE:HL = unsigned integer part (nonzero); prints decimal
-; digits without leading zeros; the digit count lands in (FPRN+6)
-pf_int:
-    ld c,$00
-pf_in1:
-    push bc
-    call pf_udiv10
-    pop bc
-    add a,'0'
-    push af
-    inc c
-    ld a,d
-    or e
-    or h
-    or l
-    jr nz,pf_in1
-    ld b,$00                   ; started flag
-pf_in2:
-    pop af                     ; A = digit char
-    dec c
-    push af
-    cp '0'
-    jr nz,pf_in3
-    ld a,b
-    or a
-    jr nz,pf_in3
-    ld a,c
-    or a
-    jr z,pf_in3                ; last digit prints even if zero
-    pop af                     ; discard the suppressed zero
-    jr pf_in4
-pf_in3:
-    pop af
-    call putcb
-    ld b,$01
-    ld a,(FPRN+6)
+    ld a,(FPRN+7)
     inc a
-    ld (FPRN+6),a
-pf_in4:
-    ld a,c
-    or a
-    jr nz,pf_in2
-    ret
-
+    jr z,pf_fn1
+    ld a,'0'
+    call putcb
+pf_fn1:
+    ld c,$00
+pf_tl:                         ; digits C..n-1
+    ld a,(FPRN+6)
+    dec a
+    cp c
+    ret c
+    call pf_dig
+    inc c
+    jr pf_tl
 ; pf_udiv10: DE:HL / 10 -> DE:HL, remainder in A (clobbers BC)
 pf_udiv10:
     ld b,$20
@@ -5315,53 +5991,24 @@ pf_ud2:
     ld a,c
     ret
 
+pf_dig:                        ; print digit C (keeps C)
+    ld hl,FPRN
+    ld e,c
+    ld d,$00
+    add hl,de
+    ld a,(hl)
+    jp putcb
 pf_eform:
-    call fload                 ; FACC = |v|
-    xor a
-    ld (FPRN+7),a              ; decimal exponent (fmul/fdiv clobber C,
-                               ; so it lives in RAM; FPRN+7 is the E-tail
-                               ; scratch and pf_frac's TMPCUR stash is
-                               ; separate) [C 2026-11-30]
-pf_e1:
-    call fsave                 ; FTMP = v
-    call mv_co
-    call fcmp                  ; 10 vs v
-    jr c,pf_e2
-    jr z,pf_e2
-    call fload
-    ld hl,pf_cone
-    ld de,FOP
-    call fmov4
-    call fcmp                  ; 1 vs v
-    jp c,pf_e3
-    jp z,pf_e3
-    call mv_co
-    call fmul
-    ld hl,FPRN+7
-    dec (hl)
-    jp pf_e1
-pf_e2:                         ; v >= 10: v /= 10, exp++
-    call mv_to
-    call mv_ca
-    call fdiv
-    ld hl,FPRN+7
-    inc (hl)
-    jp pf_e1
-pf_e3:                         ; v in [1,10), FACC = v
-    call fsave                 ; FTMP = v (first: fsave clobbers HL,
-                               ; which ft16's digit must survive into
-                               ; fl16) [C 2026-11-30]
-    call ft16                  ; HL = first digit (1..9)
-    push hl
-    call fl16                  ; FACC = digit
-    call mv_to
-    call fsub                  ; FACC = fraction
-    pop hl
-    ld a,l
-    add a,'0'
-    call putc_v
-    ld b,$05
-    call pf_frac
+    ld c,$00
+    call pf_dig
+    ld c,$01
+    ld a,(FPRN+6)
+    cp $02
+    jr c,pf_etail
+    ld a,'.'
+    call putcb
+    call pf_tl
+pf_etail:
     ld a,'E'
     call putc_v
     ld a,(FPRN+7)
@@ -5402,10 +6049,12 @@ pf_cten:                       ; 10.0
     db $84,$00,$00,$20
 pf_cone:                       ; 1.0
     db $81,$00,$00,$00
-pf_c1e8:                       ; 1e8
-    db $9b,$20,$bc,$3e
-pf_c001:                       ; 0.01
-    db $7a,$0a,$d7,$23
+pf_c1e5:                       ; 1e5 [C 2026-12-13]
+    db $91,$00,$50,$43
+pf_c1e6:                       ; 1e6
+    db $94,$00,$24,$74
+pf_chalf:                      ; 0.5
+    db $80,$00,$00,$00
 
 ; ---------------------------------------------------------------------------
 ; program store: [link w][line# w][body NUL] records at PROG
@@ -5698,7 +6347,7 @@ sl_term:
     add hl,de
     ld (PTOP),hl
     call relink
-    call clr_vars          ; program text changed: vars invalid [10C-4a]
+    call cv_ins            ; program text changed: vars invalid [10C-4a]
     ret
 sl_delete:
     ld hl,(TMPFR)
@@ -5739,7 +6388,7 @@ sld2_noshift:
     sbc hl,de
     ld (PTOP),hl
     call relink
-    call clr_vars          ; program text changed: vars invalid [10C-4a]
+    call cv_ins            ; program text changed: vars invalid [10C-4a]
     ret
 
 ; ---------------------------------------------------------------------------
@@ -5800,17 +6449,17 @@ rqn_close:
 ; CSAVE body: TAPENM set, wbyte preserves BC
 x_csave:
     call rdqname
-    call wr_sync
+    call tw_sync
     ld hl,TAPENM
     ld b,$06
 csn_loop:
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl
     djnz csn_loop
-    call wr_sync
+    call tw_sync
     ld hl,PROG
     ld (CURLINE),hl          ; VCUR: virtual tokenized cursor = PROG
 csv_loop:
@@ -5853,27 +6502,27 @@ csv_loop:
     add hl,bc                ; link = virtual next-record address
     ld (CURLINE),hl          ; VCUR = link
     ld a,l
-    call wbyte              ; link lo
+    call tw_byte              ; link lo
     ld hl,(CURLINE)
     ld a,h
-    call wbyte              ; link hi
+    call tw_byte              ; link hi
     pop hl                   ; the record
     inc hl
     inc hl                  ; line number field
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl
     ld a,(hl)
     push hl
-    call wbyte
+    call tw_byte
     pop hl
     inc hl                  ; body
     call csv_tok             ; pass 2: tokenized bytes to tape
     push hl
     xor a
-    call wbyte              ; body terminator
+    call tw_byte              ; body terminator
     pop hl
     inc hl                  ; HL = next ASCII record
     jp csv_loop
@@ -5882,12 +6531,66 @@ cs_tail:
     ld b,$0a
 cst1:
     xor a                     ; wbyte clobbers AF (exits A=$01 after the
-    call wbyte                ; stop bits): re-zero every gap byte [C]
+    call tw_byte              ; stop bits): re-zero every gap byte [C]
     djnz cst1
     ld hl,$0000
     ld (GTARG),hl             ; csv_tok counted into GTARG; a nonzero
     jp es_next                ; value would look like a pending GOTO to
                               ; el_stmt and fire a stray ?SYNTAX [C]
+
+; bk_hunt [C 2026-12-13, gate 1]: a sync hunt that aligns on cells.
+; The monitor's hunt_sync reads whole 11-cell frames from wherever the
+; reader happens to start and never slips a cell, so a tape whose
+; first sync it meets mid-frame (the real ROM's CSAVE output, after
+; the CLOAD line is typed while the leader runs) stays misaligned.
+; Here: in an $FF run the only 0 cells are start bits, so wait for a 0
+; cell, then require 8 data + 2 stop 1-cells; six such frames, then
+; consume the rest of the run through the $00 terminator.
+bk_hunt:
+bh_restart:
+    ld c,$06
+bh_wait0:
+    push bc
+    call READBIT
+    pop bc
+    or a
+    jr nz,bh_wait0
+    ld b,$0a
+bh_ones:
+    push bc
+    call READBIT
+    pop bc
+    or a
+    jr z,bh_restart
+    djnz bh_ones
+    dec c
+    jr nz,bh_wait0
+bh_tail:
+    call rbyte
+    cp $ff
+    jr z,bh_tail
+    ret
+
+; tw_byte / tw_sync: the monitor's wbyte / wr_sync, then drop the tape
+; line to level 0 until the next byte.  The cassette input inverts, so
+; a low line reads HIGH at the port, the same as silence, and merges
+; with the next start cell's leading high half.  Leaving the line at
+; the level wbyte ends on (1) during CSAVE's slow work (the count pass,
+; keyword matching between body bytes, tpause) stretched the last stop
+; cell's final half by up to ~200kT; a reader timing that half (the
+; Mattel ROM's CALCLAG in its (h3,h4) phase) took it for a start bit,
+; and the monitor's readbit blocked through it.  The bank-side wrapper
+; keeps the monitor image unchanged.  [C 2026-12-12]
+tw_byte:
+    call wbyte
+    xor a
+    out ($fc),a
+    ret
+tw_sync:
+    call wr_sync
+    xor a
+    out ($fc),a
+    ret
 
 ; tpause: idle the tape level ~160kT so an edge-waiting reader can run
 ; O(store) work (detokenize + insert + relink) between records and at
@@ -5913,7 +6616,7 @@ twr:
     jr nz,twr_count
     pop hl
     pop af
-    jp WBYTE
+    jp tw_byte
 twr_count:
     pop hl
     pop af
@@ -6271,7 +6974,7 @@ x_cload:
     push hl                  ; cl_detok reuses CURPTR as its insert body
     jp cl_try                ; pointer: restore before es_next [C 2026-11-30]
 cl_try:
-    call hunt_sync
+    call bk_hunt
     ld hl,TAPENM
     ld b,$06
 cln_loop:
@@ -6298,91 +7001,100 @@ cln_padok:
     inc hl
     djnz cln_loop
 cl_matched:
-    call hunt_sync           ; second sync between name and data
-    ld c,$00                 ; consecutive-$00 run counter
-cl_rec:
-    call rbyte               ; link lo (ignored)
-    call clc
-    jp z,cl_done
-    call rbyte               ; link hi
-    call clc
-    jp z,cl_done
-    call rbyte               ; line lo
-    call clc
-    jp z,cl_done
-    ld a,e
-    ld (TMPFR),a
-    call rbyte               ; line hi
-    call clc
-    jp z,cl_done
-    ld a,e
-    ld hl,TMPFR
-    inc hl
-    ld (hl),a
-    ; stage the RAW tokenized body above PTOP first: the detokenizer's
-    ; RTAB walk can exceed one tape bit cell, which slips rbyte's start
-    ; bit (observed on tokens late in the table, 2026-11-30).  Staging
-    ; keeps the tape loop down to rbyte + clc + a store; all expansion
-    ; then runs from RAM with the tape paused mid-byte.  [C 2026-11-30]
+    call bk_hunt           ; second sync between name and data
+    ; Two-phase load [C 2026-12-13, gate 1].  A real S2 CSAVE writes
+    ; the record stream with no idle between records, so detoking and
+    ; inserting a record while the tape runs slips the reader's bit
+    ; phase (our own CSAVE hides this with tpause; the oracle's tape
+    ; does not).  Phase 1 buffers the raw stream, phase 2 expands it
+    ; from RAM with the tape no longer needed.
     ld hl,(PTOP)
-    ld (GTARG),hl           ; stage cursor (detok cursor afterwards)
-    ld hl,(PTOP)
-    ld de,$003f
+    ld de,$0080
     add hl,de
-    ld (TMPCUR),hl          ; stage limit = PTOP + 63
-cl_stage:
-    call rbyte
-    call clc
-    jp z,cl_done
-    ld a,e
-    or a
-    jr z,cl_stage0          ; zero: terminator or end-gap continuation
-    ld hl,(GTARG)
+    ld (CLRP),hl             ; buffer write cursor, above the windows
+    ld c,$00                 ; consecutive-$00 run counter
+cl_buf:
+    call rbyte               ; A = E = tape byte
+    ld hl,(CLRP)
     ld (hl),a
     inc hl
-    ld (GTARG),hl
-    ld de,(TMPCUR)
-    or a
-    sbc hl,de
-    jr c,cl_stage
-    jp b_err                ; raw body over 63 bytes: malformed
-cl_stage0:
-    ld hl,(GTARG)
-    ld (hl),$00              ; terminate the stage: the zero itself is
-    ld a,c                   ; not staged, and stale nonzero bytes from
-    cp $02                   ; earlier detok windows follow the body
-    jr c,cl_chk             ; c==1: first zero after a body = terminator
-    jp cl_rec               ; c>=2: end-gap run.  Nothing was staged, so
-                             ; detoking here would read RAM at PTOP as an
-                             ; empty-body record, and its O(store) insert,
-                             ; with no tape idle to hide behind, would
-                             ; stall the reader mid-gap and shift its bit
-                             ; phase.  Count and keep reading.  [C 2026-11-30]
-cl_chk:
-    ; a real record is about to be detokenized and inserted: the
-    ; stage and detok windows must stay below the CLOAD reader's
-    ; stack floor (see LOADTOP).  PROGEND alone is not a safe limit
-    ; on this path.  [C 2026-11-30]
-    ld hl,(PTOP)
+    ld (CLRP),hl
+    call clc
+    jr z,cl_bufend           ; 10 x $00: end of the file
     ld de,LOADTOP
     or a
     sbc hl,de
-    jp c,cl_detok           ; PTOP < LOADTOP: windows stay clear of SP
-    jp b_om                 ; store would collide with the reader stack
+    jr c,cl_buf
+    jp cl_om                 ; stream larger than free RAM
+cl_bufend:
+    ; slide the buffer up so it ends at LOADTOP: the store then grows
+    ; from below towards records it has already consumed.
+    ld hl,(PTOP)
+    ld de,$0080
+    add hl,de
+    ex de,hl                 ; DE = buffer start
+    ld hl,(CLRP)
+    or a
+    sbc hl,de                ; HL = buffer length
+    ld b,h
+    ld c,l
+    ld hl,LOADTOP
+    or a
+    sbc hl,bc
+    push hl                  ; new buffer start
+    ld hl,(CLRP)
+    dec hl                   ; source end
+    ld de,LOADTOP-1          ; destination end (above the source)
+    lddr
+    pop hl
+    ld (CLRP),hl             ; record read cursor
+cl_rec:
+    ld hl,(CLRP)
+    ld e,(hl)                ; link lo
+    inc hl
+    ld a,(hl)                ; link hi
+    inc hl
+    or e
+    jp z,cl_done             ; link $0000: end of program
+    ld e,(hl)
+    inc hl
+    ld d,(hl)                ; line number
+    inc hl
+    ld (TMPFR),de
+    ld (GTARG),hl            ; body (zero-terminated, in the buffer)
+    ; the detok window [PTOP+$40, PTOP+$7F] and the insert itself must
+    ; stay below the unread records
+    ld de,(PTOP)
+    ld a,e
+    add a,$80
+    ld e,a
+    jr nc,clr1
+    inc d
+clr1:
+    or a
+    sbc hl,de
+    jp c,cl_om               ; store has reached the unread records
+    ld hl,(GTARG)            ; raw body over 63 bytes: malformed
+    ld b,$40                 ; (the detok window holds one record)
+clr2:
+    ld a,(hl)
+    or a
+    jr z,cl_detok
+    inc hl
+    djnz clr2
+    call clr_vars
+    jp b_err
 cl_detok:
-    ; expand the staged body above PTOP, NOT into LBUF: LBUF is the
+    ; expand the buffered body above PTOP, NOT into LBUF: LBUF is the
     ; input line the command came from, and detoking over it would
-    ; destroy the text es_next still has to check.  The stage is
-    ; [PTOP, PTOP+$3F]; the ASCII expansion goes to [PTOP+$40,
-    ; PTOP+$7F].  Both sit above PTOP, so sl_ins's LDDR/LIR never
-    ; touches them.  [C 2026-11-30]
+    ; destroy the text es_next still has to check.  The ASCII expansion
+    ; goes to [PTOP+$40, PTOP+$7F], above PTOP, so sl_ins's LDDR/LDIR
+    ; never touches it.  [C 2026-11-30, buffered 2026-12-13]
     ld hl,(PTOP)
     ld de,$0040
     add hl,de
     ld (WRPTR),hl
     ld b,$00                 ; quote flag
-    ld hl,(PTOP)
-    ld (GTARG),hl
 cl_dloop:
     ld hl,(GTARG)
     ld a,(hl)
@@ -6481,8 +7193,9 @@ cl_dadv:
     ld (GTARG),hl
     jp cl_dloop
 cl_bend:
-    ld a,c                   ; keep the zero-run counter across insert
-    ld (VARID),a
+    ld hl,(GTARG)
+    inc hl
+    ld (CLRP),hl             ; next record follows the terminator
     ld hl,(WRPTR)
     ld (hl),$00
     ld de,(PTOP)
@@ -6509,10 +7222,12 @@ cb1:
     push bc                  ; body length on top (sl_ins contract)
     jp sl_ins
 cl_ret:
-    ld a,(VARID)
-    ld c,a
     jp cl_rec
+cl_om:
+    call clr_vars            ; inserts skipped it: leave a valid table
+    jp b_om
 cl_done:
+    call clr_vars            ; inserts skip it while LOADFL is set
     ld hl,b_found
     call PRSTR
     ld hl,TAPENM
@@ -6660,6 +7375,10 @@ kw_no:
     or a
     ret
 
+cv_ins:                       ; after an insert: a CLOAD in flight keeps
+    ld a,(LOADFL)            ; its buffered records above PTOP intact and
+    or a                     ; clears once at cl_done [C 2026-12-13]
+    ret nz
 clr_vars:
     ld hl,(PTOP)            ; the var table is PTOP..PTOP+VARSZ [10C-4a]
     ld (hl),$00
@@ -6668,6 +7387,11 @@ clr_vars:
     ld bc,POLOFF-1          ; vars+descs+arrays [10C-4e]; ldir lesson
     ldir                    ; copied every byte onto itself, so the
                              ; table was never cleared.  [C 2026-11-30]
+    ld hl,NTNUM             ; variable-name tables [C 2026-12-12]
+    ld (hl),$00
+    ld de,NTNUM+1
+    ld bc,NTSZ-1
+    ldir
     ld hl,(PTOP)            ; string pool cursor [10C-4e]
     ld de,POLOFF
     add hl,de
@@ -6684,11 +7408,56 @@ b_err:                       ; reached by call/jp/jr alike; SP unwinds
     ld hl,b_errmsg
     jr b_err_p
 b_om:                        ; ?OM: store or control-stack overflow
+    ld hl,b_ommsg
+    jr b_errx
+; [C 2026-12-13] gate 2: the S2 oracle names these errors; the codes
+; are Microsoft's two-letter ones (?SN is everything else)
+b_ul:
+    ld hl,b_ulmsg            ; GOTO/GOSUB/THEN to a missing line
+    jr b_errx
+b_dz:
+    ld hl,b_dzmsg            ; division by zero
+    jr b_errx
+b_bs:
+    ld hl,b_bsmsg            ; subscript out of range
+    jr b_errx
+b_rg:
+    ld hl,b_rgmsg            ; RETURN without GOSUB
+    jr b_errx
+b_nf:
+    ld hl,b_nfmsg            ; NEXT without FOR
+    jr b_errx
+b_od:
+    ld hl,b_odmsg            ; READ past the last DATA
+    jr b_errx
+b_ov:
+    ld hl,b_ovmsg            ; float overflow
+b_errx:
     xor a
     ld (LOADFL),a
-    ld hl,b_ommsg
 b_err_p:
+    push hl                 ; [C 2026-12-12] MS shape: the message
+    ld a,($3881)            ; starts on a fresh line and names the
+    or a                    ; running line: ?SYNTAX IN 20
+    call nz,NEWLINE
+    pop hl
     call PRSTR
+    xor a
+    ld (CAPPTR),a           ; an error inside STR$ capture: print again
+    ld (CAPPTR+1),a
+    call isdir
+    jr z,b_err_nl
+    ld hl,b_inmsg
+    call PRSTR
+    ld hl,(CURLINE)
+    inc hl
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
+    ex de,hl
+    call prnum
+b_err_nl:
     call NEWLINE
     ld sp,(ERRSP)
     ret                     ; back into b_loop
@@ -6705,9 +7474,25 @@ b_byemsg:
     db "BYE"
     db $0d,$0a,$00
 b_errmsg:
-    db "?SYNTAX",$0d,$0a,$00
+    db "?SN ERROR",$00       ; [C 2026-12-13] MS form, as the S2 oracle
 b_ommsg:
-    db "?OM",$0d,$0a,$00
+    db "?OM ERROR",$00
+b_ulmsg:
+    db "?UL ERROR",$00
+b_dzmsg:
+    db "?/0 ERROR",$00
+b_bsmsg:
+    db "?BS ERROR",$00
+b_rgmsg:
+    db "?RG ERROR",$00
+b_nfmsg:
+    db "?NF ERROR",$00
+b_odmsg:
+    db "?OD ERROR",$00
+b_ovmsg:
+    db "?OV ERROR",$00
+b_inmsg:
+    db " IN ",$00
 b_found:
     db "FOUND: ",$00
 b_breakmsg:

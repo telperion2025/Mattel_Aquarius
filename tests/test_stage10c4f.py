@@ -187,9 +187,13 @@ class InkeyCase(unittest.TestCase):
         self.assertIn("Q", text(self.m))
 
     def test_inkey_parens_rejected(self):
-        # bare keyword only: INKEY$( leaves '(' in the stream
+        # bare keyword only: INKEY$( leaves '(' in the stream.  [C
+        # 2026-12-12] PRINT now juxtaposes items (MS), so the '(1)' is a
+        # second item: no key -> "" then 1; as an expression it fails
         enter(self.m, "PRINT INKEY$(1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn(" 1", text(self.m))
+        enter(self.m, "A$=INKEY$(1)")
+        self.assertIn("?SN ERROR", text(self.m))
 
 
 if __name__ == "__main__":

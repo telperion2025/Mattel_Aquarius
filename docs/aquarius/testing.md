@@ -68,6 +68,10 @@ path (frontend logic lives in the model, `aquarius/frontend_model.py`),
 | `test_aquarius_audio.py` | 2-5 | Sample rendering, AY tone mixing, speaker levels, machine audio hook, reset reattachment |
 | `test_aquarius_frontends.py` | 6-7 | Headless pygame loop (RGB frames, quit), Tk tick rate |
 | `test_zex.py` | 0 | Minimal CP/M BDOS harness used by the ZEXALL/ZEXDOC runner |
+| `test_listings.py` | 10 | Release gate 3: three original period-style listings typed in through the keyboard and RUN, screens checked row by row |
+| `test_stage10_release.py` | 10 | 1.0 BASIC fixes found by the listings (REM, names, PRINT, READ/INPUT, string GC, SOUND, errors, CHR$(11), PSET) |
+| `test_stage10_gate1.py` | 10 | Release gate 1: CSAVE on the real S2 ROM, CLOAD/LIST/RUN in ours, and the reverse (needs the decoded ROMs) |
+| `test_stage10_gate2.py` | 10 | Release gate 2: 30 Tier 1 programs against the S2 ROM's pinned output (pins re-checked against the ROM when present) |
 
 (Stage 2's machine-level acceptance lives inside the stage-3 module;
 there is no `test_aquarius_stage2.py`.)

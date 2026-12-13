@@ -13,10 +13,10 @@ Semantics pinned here [C 2026-12-01]:
     verbatim fast path is gone, so PRINT "A"<"B" evaluates).
   * String relops compare byte-wise (stcmp); AND/OR/NOT/*//^ reject
     strings; '+' concatenates.  A string in a numeric context is
-    ?SYNTAX, a number assigned to A$ is ?SYNTAX.
+    ?SN ERROR, a number assigned to A$ is ?SN ERROR.
   * INPUT A$ (RUN mode only) copies the raw typed line into the pool;
     INPUT chains via es_next so a colon after INPUT continues the
-    line.  ASC("") is ?SYNTAX (the statement aborts), LEN("") is 0.
+    line.  ASC("") is ?SN ERROR (the statement aborts), LEN("") is 0.
 
 [S 2026-12-01, spec before code]
 """
@@ -79,7 +79,7 @@ class StringCase(unittest.TestCase):
         enter(self.m, 'A$="HI"')
         enter(self.m, 'PRINT A$')
         self.assertIn("HI", text(self.m))
-        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SN ERROR", text(self.m))
 
     def test_concat(self):
         enter(self.m, 'A$="HI"')
@@ -100,7 +100,7 @@ class StringCase(unittest.TestCase):
 
     def test_asc_empty_is_syntax(self):
         enter(self.m, 'PRINT ASC("")')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_string_relops(self):
         enter(self.m, 'PRINT "A"<"B"; "B"<"A"; "A"<"A"')
@@ -131,15 +131,15 @@ class StringCase(unittest.TestCase):
 
     def test_number_into_string_var(self):
         enter(self.m, 'A$=5')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_string_into_numeric_var(self):
         enter(self.m, 'A="X"')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_unterminated_literal(self):
         enter(self.m, 'PRINT "X')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_numeric_regression(self):
         enter(self.m, 'PRINT 2+2; 3*3; 2^3')

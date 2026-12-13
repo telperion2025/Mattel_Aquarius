@@ -116,8 +116,13 @@ Deferred indefinitely: anything else.
 2. **Media tests:** the Tier 1 statement set, each driven through the
    emulator keyboard, compared against the real ROM's behaviour
    (oracle doctrine; skip-labelled on bare checkouts as usual).
-3. **Book listings:** at least three real period magazine listings
-   type in and RUN correctly.
+3. **Book listings:** at least three original period-style listings
+   (written for this project in the shape of 1983 magazine type-ins,
+   committed under `tests/listings/`) type in through the emulated
+   keyboard and RUN correctly (`tests/test_listings.py`).  Real
+   magazine listings are not committed: they remain under their
+   publishers' copyright.  (Andrew's decision, 2026-12-12 [C],
+   replaces "three real period magazine listings".)
 4. **Determinism:** both synth images rebuild bit-identically.
 5. **Stage 10B:** at least one TOSEC ML title loads and launches from
    the synthetic ROM (target: an Add On Electronics two-tape game;
@@ -185,8 +190,9 @@ operator token) goes TAPELD1 (Press <PLAY>) -> BYTEREAD sync ->
 an inline search for SIX '#' bytes -> a fixed-length fill of the
 DIM'd array until HL==DE. Consequences:
 
-* No "Found:" print on this path, hence no re-entry phase race (see
-  Open issues); termination is by array bound, NOT the 10-zero rule.
+* No "Found:" print on this path, so it never hit the (since
+  resolved, see "Resolved: CLOAD second-sync re-entry") re-entry
+  race; termination is by array bound, NOT the 10-zero rule.
 * The data starts with an in-memory copy bootstrap: `LD HL,($38D8)`,
   a length fixup, then `LD DE,$39B0; LDIR`, i.e. the loaded block
   relocates itself into the expansion RAM before running.
@@ -317,7 +323,7 @@ float (and string) arrays above the var table with a descriptor
 walk [TBD: exact layout].  This sub-stage re-opens the var-area
 design from 10C-4a.
 
-**10C-4f: gates [TBD].**  Three period magazine listings typed in
+**10C-4f: gates [TBD].**  Three period-style listings (gate 3) typed in
 and RUN; the oracle round-trip gate from 10C-3's open item; error
 message fidelity pass (?SYNTAX/?OM/error strings vs the S2 oracle).
 
@@ -433,7 +439,7 @@ tokens/tapes/stage9, stage1-8/frontends/audio/b2; media skips
 unchanged).  [C]
 
 The Tier 1 function set is now complete.  Remaining 10C-4f
-gates: the three period magazine listings and the media oracle
+gates: the three period-style listings (gate 3) and the media oracle
 round-trip vs the real S2 ROM (open since 10C-3).
 
 ## 10C-4g design decisions [S 2026-12-04, spec before code]
@@ -1361,30 +1367,210 @@ and pinned the bugs to the parse paths.
 
 ## Open issues
 
-**CLOAD second-sync re-entry phase race (fidelity hunt).** BASIC-file
-CLOAD with a 5-6 character tape name WEDGES in the second-sync
-re-entry after printing "Found: <name>": the first sync byte decodes
-$FF, then every byte reads $7F (the start bit is measured as a data
-bit; a false-lock at stop->start boundary pairs). Names of 4
-characters or fewer load fine. This happens for our synthesized
-waveform AND for the ROM's own CSAVE->CLOAD round trip, so it is not
-a waveform-generation bug. The mechanism, read from the S1
-disassembly (interface documentation): ST_CLOAD ($1c39) reads the
-6-byte name, does the RAM compare, prints "Found: " (PSKIPFND $1d0d),
-then $1d51 calls BYTEREAD ($1bce), which re-enters mid-stream via
-BYTEREAD2/CALCLAG ($1b4d/$1b62; count loops ~36T/iter, cp $49 ~ 2628T
-threshold). The wedge is invariant under pre-RETURN timing shifts
-(0-50000 T tested) and whole-frame shifts. A full base-opcode T audit
-against canonical Z80 timing found NO emulator timing bugs. Open
-suspects: interrupt-acceptance T, VRAM contention/waits, DD/FD prefix
-timing, or genuine hardware flakiness beaten by user retries.
-Workarounds in use: patch CAQ names to <=4 chars (the committed
-full-chain test does this), and prefer the CLOAD* path, which has no
-print and no race. BYTEREAD quirk noted while probing: any $00 byte
-read at any point completes the sync search (the 6-x$FF count is not
-actually required). `tests/test_stage10_tapes.py` characterizes the
-wedge (pc parked in $1b4d-$1b90, no Ok) as a regression marker until
-the hunt resolves it.
+No open code issues.  (The CLOAD second-sync re-entry race below was
+resolved 2026-12-12.)
+
+## Resolved: CLOAD second-sync re-entry [C 2026-12-12]
+
+**Symptom.** BASIC-file CLOAD with a 5-6 character tape name wedged
+after printing "Found: <name>": the first second-sync byte decoded $FF,
+then every byte $7F, forever (pc parked in BYTEREAD2/CALCLAG,
+$1b4d-$1b90).  Names of 4 characters or fewer loaded.  Seen for our
+synthesized waveforms and for the ROM's own CSAVE->CLOAD round trip.
+
+**Root cause: cassette input polarity, not timing.**  A bit cell is
+written as OUT levels 0,1,0,1 (four equal halves).  CALCLAG ($1b62)
+waits for port 0, then port 1, then times one high half plus the
+following low half, i.e. rising edge to rising edge, and each call
+consumes exactly one cell.  The emulator fed the written level straight
+to port $FC, so the rising edges sat at h1->h2 and h3->h4 and the
+measured pair was either (h2,h3), inside the cell, or (h4,h1'), which
+straddles two cells.  Which one depends only on where the reader
+(re)enters, and it never changes afterwards.  ST_CLOAD prints the name
+between the last name byte and the second sync; with 5-6 characters
+the print (~12.7 kT measured, all opcode timings correct) ends inside
+the second sync's start cell at h2, the cross-cell phase.  There a
+stop->start or start->data boundary measures 1040+2072 = 3112 T > the
+2628 T threshold, so a lone start cell reads as two 0 bits: $FF frames
+decode as $7F and BYTEREAD's 6 x $FF never matches.
+
+**Fix.** The cassette input stage inverts (`aquarius.ports.
+TAPE_INPUT_INVERTED`, `tape_input_bit`): a cell written 0,1,0,1 reads
+1,0,1,0.  Every rising-edge-to-rising-edge pair is then (h1,h2) or
+(h3,h4) of one cell, so the reader is phase-proof from any entry point,
+which is evidently what the ROM's design relies on.  [S] for the
+circuit itself (no schematic check yet); [C] that it is what the ROM
+needs, and it agrees with MAME's CAQ synthesis, where each tone period
+is a sine that starts positive and so reads 1 then 0.  Past the end of
+a tape the input is silence (tape level 0, port reads 1, as MAME reads
+an idle deck); holding the last written level would leave the port low
+forever and the synth monitor's readbit, which times the final low
+half, never returned (the last BLOAD byte went missing).
+
+The synthetic ROM's readers need no change: monitor readbit times one
+low half, and low halves are inside a cell in both polarities.  Its
+WRITER did: the bank's CSAVE left the line at the level wbyte ends on
+(1) through its slow work (the count pass, keyword matching between
+body bytes, tpause), stretching the last stop cell's final half by up
+to ~200 kT.  Under the inverting input that half reads low, so the
+Mattel ROM's CALCLAG in its (h3,h4) phase took it for a start bit and
+readbit blocked through it (the 10C-3 tape tests failed).  The bank
+now writes through `tw_byte`/`tw_sync`, which call the monitor's
+wbyte/wr_sync and then drop the line to 0: an idle low line reads high
+at the port, like silence, and merges with the next start cell's
+leading high half.  Bank-side only, so the monitor image is unchanged
+(synth.u2 sha256 3a7124ec...); synth20.u2 re-pinned: sha256
+58d1dc48cdf9b51095fe07700a5ce4527e073f57e5ff51ddb202b24cedc5f27e,
+md5 982e5c94d75060b39374a4c964d89de8.  The reference decoder
+(`aquarius.cassette._calclag`) now reads port levels through the same
+inversion.
+
+Two unrelated latent bugs surfaced once the decoded synth images were
+present (both tests skip on a bare checkout, so CI never ran them):
+the manifest had lost the newline between the synth.u2 and synth2.u5
+lines, and `AquariusApp.from_directory` still required the synth20
+image to be 16384 bytes (the synth16 size) instead of 20480.
+
+**Consequences.** The "patch CAQ names to <= 4 chars" workaround is no
+longer needed (the full-chain test keeps its patched name so its
+pinned run is unchanged).  Several 10C-3 tape notes (the "one cell
+behind" phase slips, deferring "FOUND:" until after the data) were
+written under the old polarity; they stay valid as defensive design
+but the phase-slip class of bug is gone for the ROM reader.
+
+Tests: `tests/test_stage10_tapes.py` `TestCalclagPhaseProof` (no
+media: the inversion, every CALCLAG entry point measures one cell, and
+second-sync re-entry from every half of the stop bits and sync decodes
+$FF...$00, never $7F; all three fail on the old model) and
+`TestCloadNameLengths` (real S2 ROM: 4, 5 and 6 character names and
+plain CLOAD of a 6-character file all reach Ok and LIST the program).
+
+## 10C-6: 1.0 release fixes from the listing gate [C 2026-12-12]
+
+Gate 3 was re-worded (Andrew, 2026-12-12): three ORIGINAL period-style
+listings (`tests/listings/guess.bas`, `tables.bas`, `sketch.bas`),
+typed key by key through the emulated keyboard by `tools/type_in.py`
+and checked row by row in `tests/test_listings.py`.  Typing them in
+found the gaps below; each has a regression case in
+`tests/test_stage10_release.py`.
+
+- **REM** was never in the statement table: any program opening with
+  a REM banner stopped with ?SYNTAX.
+- **Variable names** were single letters.  Now MS rules: a letter,
+  then letters/digits, two significant (`SCORE` is `SC`).  A name
+  ends where a reserved word starts (TO THEN STEP GOTO GOSUB AND OR),
+  so crunched `FORI=1TO3` and `IFA<BTHEN` parse.  Names are interned
+  per kind (numeric, string, array/FN) into 26 slots each; the slot
+  is the old letter index, so every VARID-keyed table is unchanged.
+  The tables live at $3900-$399B (the monitor's dormant SAVE/LOAD
+  payload area, like TAPENM).  A 27th name of one kind is ?OM.
+- **FOR/NEXT**: a finished loop returned instead of chaining, so the
+  rest of the line was dropped; `NEXT J,I` added.
+- **PRINT**: trailing `;`/`,` keep the line open; `PRINT:` prints a
+  blank line; `,` tabs to 14-column zones; juxtaposed items
+  (`"S"5`) print as with `;`.  (A trailing space after numbers was
+  added on 2026-12-12 and removed on 2026-12-13: the S2 oracle prints
+  `PRINT "HI";5;-3` as `HI 5-3`, no trailing space.)
+- **DEF FN** copied the rest of the line as its body; it now stops at
+  `:`.
+- **X=A(1)** stored into the array's slot: f_arr clobbered VARID, the
+  assignment target.  f_arr now preserves it.
+- **READ** into string variables (quoted or bare DATA items) and
+  array elements; `READ X:stmt` chains (was ?SYNTAX).
+- **INPUT "PROMPT";V**.
+- **String garbage collection**: the pool never reclaimed anything.
+  At a statement boundary with < 64 bytes free, `str_gc` compacts the
+  live blocks (26 string descriptors + 26 array areas) in address
+  order and relocates refs inside each moved block (shared and
+  zero-copy substrings).  No string temporaries are live between
+  statements, so this is safe.
+- **SOUND(duration,period)** drives the 1-bit speaker on $FC
+  (`duration` cycles, each half `period` loop counts), parentheses
+  optional.  It used to start AY channel A (Mini Expander only) and
+  leave it sounding.
+- **Errors** start on a fresh line and name the running line:
+  `?SYNTAX IN 20`, `?OM IN 70`.  Wording stays ours (MS: ?SN ERROR).
+- **PRINT CHR$(11)** clears the screen (the monitor's `cls`, now a
+  contract label).
+- **PSET/PRESET/POINT** use the real 80 x 72 grid: 2 x 3 pixels per
+  cell drawn with chargen mosaics at $A0-$BF/$E0-$FF (bits 5 and 7
+  set; bit 0 TL, 1 TR, 2 ML, 3 MR, 4 BL, 6 BR).  The old 80 x 24
+  version ORed raw bits into the character code and drew
+  punctuation.  [TBD: confirm the mosaic code layout against the S2
+  chargen oracle.]
+
+- **String arrays** `DIM A$(n)` / `A$(i,j)`: elements are 4-byte
+  [len][ptr][pad] slots in the same element areas, named in the array
+  table with bit 7 of the second name byte set (so `A(` and `A$(` are
+  distinct).  Assignment, reads, READ; `INPUT A$(i)` is not supported
+  (?SYNTAX).  The GC walks string-array elements as refs too.
+- **DIM lists** (`DIM A(2),B$(3)`) and MS **auto-DIM**: an array used
+  before any DIM is dimensioned (10) on first use.
+- **Two arrays overlapped** (PR #1 bug): `ar_dptr` computed 6 x slot
+  but added 2 x slot, so a second array's descriptor overwrote the
+  first's count.
+
+**Product (Andrew's decision, 2026-12-12):** the fixes outgrew the
+12 KB bank (12306 bytes), so the bank is now 16 KB at $A000-$DFFF and
+the product is `synth24.u2` (24 KB), frontend variant `synth24`.
+The monitor `synth.u2` is byte-identical; `synth2.u5` is re-pinned for
+the mosaics.
+
+**Still open for 1.0:** program space
+(the store is $3B00-$3F60, about 1.1 KB, against about 1.7 KB for
+stock BASIC on a 4 KB machine).  Andrew's decision (2026-12-13): 1.0
+ships with the 4 KB limit; 16 KB RAM pack support is the 1.1 item.
+
+## 10C-7: oracle gates 1 and 2 [C 2026-12-13]
+
+Run locally against the real S2 ROM (decoded from the backup bundle,
+local use only, never committed; Andrew, 2026-12-13).
+
+**Gate 1, tape round trip** (`tests/test_stage10_gate1.py`): a seven
+line program typed into the real ROM and CSAVEd now CLOADs, LISTs
+identically and RUNs with the same output in ours, and the reverse.
+
+- The real ROM writes the record stream with no idle between records.
+  Our CLOAD detokenized and inserted each record with the tape still
+  running and slipped bit phase on the second record (our own CSAVE
+  hid this with `tpause`).  CLOAD now has two phases: the raw stream
+  is buffered (above PTOP, then slid to end at LOADTOP), then expanded
+  record by record from RAM.  Inserts skip `clr_vars` while LOADFL is
+  set (the table would overwrite unread records); CLOAD clears once at
+  the end.  ?OM when the store reaches the unread records; a raw body
+  over 63 bytes is still ?SN.  `tpause` stays in CSAVE (harmless, and
+  older builds need it).
+- `bk_hunt`: a sync hunt that aligns on bit cells (the real leader is
+  met mid-frame); `readbit` joins the contract labels.
+- `GOSUB 100:END` was ?SYNTAX: the target parse required the end of
+  the line.  It now also stops at `:` (RETURN continues there).
+
+**Gate 2, Tier 1 set** (`tests/test_stage10_gate2.py`): 30 short
+programs covering the Tier 1 statements and functions; the real ROM's
+output is pinned in the test (re-verified against the ROM when it is
+present), so ours is checked on every checkout.  Letter case is
+ignored (our messages are upper case).  Fixes:
+
+- **Number printing** follows the MS rule: scale to six digits,
+  round, print fixed when the leading digit's power is -2..5, else
+  `d.dddddE+xx` (`1E+06`, `1.23457E+08`, `1E-05`; `.01` but
+  `1E-03`).  It used to truncate (3.14159 printed 3.14158) and switch
+  to E form only at 1E8.
+- **E-notation literals** (`1E10`, `1.5E3`, `5E-1`, also in VAL); an
+  `E` not followed by a digit is left for a name.  The fraction and
+  exponent scale is applied as one multiply or divide by an exact
+  power of ten.
+- **Comma zones**: two per line (columns 0 and 14), as on the S2's 38
+  column line; a third item goes to the next line.
+- **Error messages** use the MS codes: `?SN ERROR` (was `?SYNTAX`),
+  `?OM ERROR`, and the new `?UL` (missing line), `?/0`, `?BS`
+  (subscript), `?RG` (RETURN without GOSUB), `?NF` (NEXT without
+  FOR), `?OD` (out of DATA), `?OV` (float overflow).
+- `synth/asm.py` had no NEG: a bare `neg` line was taken as a label
+  and assembled to nothing.  NEG (ED 44) added.
+
+Gate 4 (both images rebuild bit-identically) and gate 5 (TOSEC title
+boot, `test_stage10b2`) pass.
 
 ## Open decisions [TBD]
 

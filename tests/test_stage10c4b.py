@@ -106,7 +106,7 @@ class FunctionCase(unittest.TestCase):
 
     def test_05_sqr_negative_syntax(self):
         self.assertEqual(self.command_output("PRINT SQR(-1)"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
 
     # ^ ------------------------------------------------------------------
     def test_06_pow(self):
@@ -118,7 +118,7 @@ class FunctionCase(unittest.TestCase):
 
     def test_07_pow_errors(self):
         self.assertEqual(self.command_output("PRINT 0^-1"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
 
     def test_08_pow_precedence_right_assoc(self):
         # 2^3^2 = 2^(3^2) = 512; -2^2 = -(2^2); unary + is transparent
@@ -181,7 +181,7 @@ class FunctionCase(unittest.TestCase):
     # errors ---------------------------------------------------------------
     def test_16_keyword_without_paren_syntax(self):
         self.assertEqual(self.command_output("PRINT INT 3"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
 
     # RND ------------------------------------------------------------------
     def test_17_rnd_deterministic_chain(self):
@@ -190,9 +190,9 @@ class FunctionCase(unittest.TestCase):
         self.assertEqual(self.command_output("X=RND(1)"), [])
         self.assertEqual(self.command_output("PRINT X"), [".595428"])
         self.assertEqual(self.command_output("PRINT RND(1)"),
-                         [".932113"])
+                         [".932114"])
         self.assertEqual(self.command_output("PRINT RND(1)"),
-                         [".308166"])
+                         [".308167"])
 
     def test_18_rnd_zero_repeats(self):
         self.assertEqual(self.command_output("PRINT RND(1)"),
@@ -204,9 +204,9 @@ class FunctionCase(unittest.TestCase):
 
     def test_19_rnd_negative_reseeds(self):
         self.assertEqual(self.command_output("PRINT RND(-3)"),
-                         [".05899"])
+                         [".0589905"])
         self.assertEqual(self.command_output("PRINT RND(1)"),
-                         [".178634"])
+                         [".178635"])
 
     # KTAB parity -----------------------------------------------------------
     def test_20_ktab_matches_tokenizer(self):

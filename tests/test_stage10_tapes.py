@@ -25,13 +25,13 @@ What is pinned here [C 2026-11-29, oracle = the S2 ROM in our emulator]:
   tape, POKE the USR vector, X=USR(0)) boots N-Vaders to its title
   screen through the real S2 ROM.
 
-Also documented here: the CLOAD second-sync re-entry phase race (see
-docs/aquarius/stage-10.md, "Open issues"): BASIC-file CLOAD with a
-5-6 character tape name wedges in the sync re-entry after the
-"Found:" print in our emulator, for our synthesized waveform AND for
-the ROM's own CSAVE->CLOAD round trip; names of 4 characters or fewer
-load.  The loader-tape workaround patches the CAQ name field to a
-4-character name.
+Also pinned here: the CLOAD second-sync re-entry fix (see
+docs/aquarius/stage-10.md, "Resolved: CLOAD second-sync re-entry").
+BASIC-file CLOAD with a 5-6 character tape name used to wedge after the
+"Found:" print because the cassette input was modelled non-inverting;
+with the inverting input stage every name length loads.  The
+loader-tape chain below still patches the CAQ name to 4 characters
+(harmless, kept so that test's pinned timing is unchanged).
 """
 
 import os
@@ -116,17 +116,68 @@ class TestCodeTape(unittest.TestCase):
         self.assertIn(b"\x00" * 20, data)
 
 
-@unittest.skipUnless(HAVE_MEDIA and HAVE_ROMS,
-                     "TOSEC tape corpus and/or decoded ROMs not supplied")
-class TestCloadPhaseRace(unittest.TestCase):
-    """Documents the CLOAD second-sync re-entry phase race (open issue).
+class TestCalclagPhaseProof(unittest.TestCase):
+    """Root cause of the CLOAD 5-6 character name wedge (no media needed).
 
-    A 5-6 character tape name makes the post-"Found:" sync re-entry
-    false-lock (first sync byte reads $FF, every following byte $7F =
-    start bit measured as a data bit) and the load never terminates.
-    Names of 4 characters or fewer re-enter on-grid and load.  This is
-    characterization of current behaviour, not desired behaviour; see
-    docs/aquarius/stage-10.md "Open issues".
+    The ROM reader CALCLAG ($1b62) times one high half plus the following
+    low half at the port.  With the inverting cassette input every such
+    pair lies inside one bit cell, so the reader decodes correctly from
+    ANY entry point; ST_CLOAD relies on that when it re-enters the tape
+    after printing "Found: <name>".  These tests fail on a non-inverting
+    input model (half of the entry points then measure a cross-cell
+    pair, and a $FF sync run decodes as $7F forever).
+    """
+
+    def setUp(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+
+    def test_input_stage_inverts(self):
+        from aquarius.ports import tape_input_bit
+        self.assertEqual(tape_input_bit(0), 1)
+        self.assertEqual(tape_input_bit(1), 0)
+
+    def test_every_measured_pair_is_one_cell(self):
+        from aquarius.cassette import (_calclag, half_cycles, byte_frame,
+                                       PERIOD_ONE, PERIOD_ZERO)
+        hcs = half_cycles([p for b in (0xFF, 0x00, 0xA5, 0xFF)
+                           for p in byte_frame(b)])
+        for entry in range(len(hcs) - 8):
+            measured, _ = _calclag(hcs, entry)
+            self.assertIn(measured, (PERIOD_ONE, PERIOD_ZERO),
+                          "cross-cell pair measured entering at half %d"
+                          % entry)
+
+    def test_sync_reentry_from_any_half_finds_ff_then_00(self):
+        # ST_CLOAD's situation: the name's last byte has been read, the
+        # "Found:" print takes an unknown time, then BYTEREAD hunts the
+        # second sync.  Enter at every half of the stop bits and the
+        # first sync bytes: the $FF run must decode as $FF (never $7F)
+        # and the $00 terminator must follow.
+        from aquarius.cassette import (byte_frame, half_cycles,
+                                       read_byte_wave, sync_block)
+        tail = [p for b in (0x41,) for p in byte_frame(b)]
+        stream = half_cycles(tail + sync_block() + byte_frame(0x08))
+        start_stop = 4 * 9              # halves before the two stop cells
+        for entry in range(start_stop, start_stop + 4 * 8 + 4 * 11 * 2):
+            pos, got = entry, []
+            for _ in range(13):
+                b, pos = read_byte_wave(stream, pos)
+                got.append(b)
+                if b == 0x00:
+                    break
+            self.assertNotIn(0x7F, got, "entry %d: %r" % (entry, got))
+            self.assertGreaterEqual(got.count(0xFF), 6)
+            self.assertEqual(got[-1], 0x00, "entry %d: %r" % (entry, got))
+
+
+@unittest.skipUnless(HAVE_ROMS, "decoded ROMs not supplied")
+class TestCloadNameLengths(unittest.TestCase):
+    """CLOAD "NAME" loads a BASIC file for every tape-name length.
+
+    Regression for the second-sync re-entry wedge: names of 5-6
+    characters used to hang after "Found:" (pc parked in BYTEREAD2/
+    CALCLAG, $1b4d-$1b90, no Ok).  Runs the real S2 ROM.
     """
 
     S2 = "aq_s2.u2"
@@ -179,15 +230,41 @@ class TestCloadPhaseRace(unittest.TestCase):
         ok = "Ok" in s[i:] if i >= 0 else False
         return m, ok
 
-    def test_short_name_loads(self):
-        _, ok = self._load(b"ABCD\x00\x00", "ABCD")
-        self.assertTrue(ok)
+    def _assert_loads(self, tname, carg):
+        m, ok = self._load(tname, carg)
+        s = self._screen(m)
+        self.assertIn("Found:", s)
+        self.assertTrue(ok, "no Ok after Found: for %r\n%s" % (tname, s))
+        self.assertFalse(0x1b4d <= m.cpu.pc <= 0x1b90,
+                         "still parked in the tape reader")
+        self._type(m, "LIST")
+        self.assertIn('PRINT "HELLO"', self._screen(m))
 
-    def test_six_char_name_wedges_in_sync_reentry(self):
-        m, ok = self._load(b"ABCDEF", "ABCDEF")
-        self.assertFalse(ok)
-        # wedged inside the reader (BYTEREAD2/CALCLAG, $1b4d-$1b90)
-        self.assertTrue(0x1b4d <= m.cpu.pc <= 0x1b90)
+    def test_four_char_name_loads(self):
+        self._assert_loads(b"ABCD\x00\x00", "ABCD")
+
+    def test_five_char_name_loads(self):
+        self._assert_loads(b"ABCDE\x00", "ABCDE")
+
+    def test_six_char_name_loads(self):
+        self._assert_loads(b"ABCDEF", "ABCDEF")
+
+    def test_unnamed_cload_of_six_char_file_loads(self):
+        # plain CLOAD (no name) prints the tape's name too
+        m = self._boot()
+        self._type(m, "1 REM")
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from aquarius.cassette import file_block, TapeDeck
+        prog = bytes.fromhex("08390a0095202248454c4c4f2200")
+        TapeDeck().play(m, file_block(b"NVADER", prog))
+        self._type(m, "CLOAD")
+        self._ret(m)
+        m.run(300)
+        s = self._screen(m)
+        i = s.find("Found:")
+        self.assertGreaterEqual(i, 0, s)
+        self.assertIn("Ok", s[i:])
 
 
 @unittest.skipUnless(HAVE_MEDIA and HAVE_ROMS,

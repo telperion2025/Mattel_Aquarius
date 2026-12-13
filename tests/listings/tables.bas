@@ -1,0 +1,22 @@
+# SCORE TABLE -- original period-style type-in (c) 2026, project licence.
+# READ/DATA into 2-D arrays, string arrays-by-letter, GOSUB, LEFT$/STR$.
+10 REM SCORE TABLE
+20 DIM S(3,2)
+30 FOR P=0 TO 3:FOR R=0 TO 2
+40 READ S(P,R):NEXT R:NEXT P
+50 PRINT "PLAYER  R1  R2  R3 TOTAL"
+60 FOR P=0 TO 3
+70 GOSUB 200
+80 NEXT P
+90 PRINT "BEST:";B$;" WITH";M
+100 END
+200 T=0:L$=CHR$(65+P)
+210 PRINT "  ";L$;"   ";
+220 FOR R=0 TO 2:T=T+S(P,R)
+230 PRINT RIGHT$("   "+STR$(S(P,R)),4);
+240 NEXT R
+250 PRINT RIGHT$("    "+STR$(T),6)
+260 IF T>M THEN M=T:B$=L$
+270 RETURN
+300 DATA 12,7,30,25,25,1
+310 DATA 9,40,2,18,18,18

@@ -3,9 +3,9 @@
 Semantics pinned here [spec in stage-10.md 10C-4g]:
   * STOP in a program prints BREAK IN <line>, discards the rest of
     the line, and saves the next record as the resume point.
-  * CONT with no stop pending is ?SYNTAX (ours; MS says Can't
+  * CONT with no stop pending is ?SN ERROR (ours; MS says Can't
     continue).  CONT after END, after a direct-mode STOP, or after
-    RUN/NEW/edit (clr_vars) is likewise ?SYNTAX.
+    RUN/NEW/edit (clr_vars) is likewise ?SN ERROR.
   * CONT resumes at the record after the STOP line via the run loop.
   * STOP on the last line saves link 0: CONT just returns to the
     prompt.
@@ -58,7 +58,7 @@ class ContCase(unittest.TestCase):
 
     def test_cont_without_stop_is_error(self):
         enter(self.m, "CONT")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_stop_then_cont_resumes_next_line(self):
         for line in ["10 PRINT \"X\";1", "20 STOP", "30 PRINT \"X\";2",
@@ -78,13 +78,13 @@ class ContCase(unittest.TestCase):
         t = text(self.m)
         self.assertIn("Y 1", t)
         self.assertNotIn("Y 2", t)
-        self.assertIn("?SYNTAX", t)
+        self.assertIn("?SN ERROR", t)
 
     def test_direct_stop_then_cont_is_error(self):
         enter(self.m, "STOP")
         self.assertIn("BREAK IN 0", text(self.m))
         enter(self.m, "CONT")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_run_kills_pending_cont(self):
         for line in ["10 STOP", "RUN", "RUN", "CONT"]:
@@ -93,7 +93,7 @@ class ContCase(unittest.TestCase):
         # it resumes at link 0: prompt only, no error
         t = text(self.m)
         self.assertEqual(t.count("BREAK IN 10"), 2)
-        self.assertNotIn("?SYNTAX", t)
+        self.assertNotIn("?SN ERROR", t)
 
     def test_stop_on_last_line_cont_is_quiet(self):
         for line in ["10 PRINT \"Z\";1", "20 STOP", "RUN", "CONT"]:
@@ -101,13 +101,13 @@ class ContCase(unittest.TestCase):
         t = text(self.m)
         self.assertIn("Z 1", t)
         self.assertIn("BREAK IN 20", t)
-        self.assertNotIn("?SYNTAX", t)
+        self.assertNotIn("?SN ERROR", t)
 
     def test_cont_with_argument_is_error(self):
         enter(self.m, "10 STOP")
         enter(self.m, "RUN")
         enter(self.m, "CONT 10")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_cont_inside_running_program(self):
         # CONT reached while a program runs resumes the saved record

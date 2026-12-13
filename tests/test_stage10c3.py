@@ -35,7 +35,7 @@ from aquarius.cassette import (TapeDeck, byte_frame, sync_block, file_block,
 from synth.build import build
 from synth.tokens import tokenize_body
 
-TPAUSE_T = 160000          # ROM tpause: ~160kT idle at the stop-bit level
+TPAUSE_T = 160000          # ROM tpause: ~160kT idle, line low (tw_byte)
 
 
 def type_key(m, ch, press=8000, release=3500):
@@ -101,7 +101,7 @@ def crafted_tape(name, records):
         for b in (link.to_bytes(2, "little") + num.to_bytes(2, "little")
                   + tok + b"\x00"):
             pulses += byte_frame(b)
-        pulses.append((TPAUSE_T, 1))
+        pulses.append((TPAUSE_T, 0))   # idle low = port high [C 2026-12-12]
     for _ in range(END_ZEROS):
         pulses += byte_frame(0x00)
     return pulses
@@ -148,10 +148,10 @@ class TapeCase(unittest.TestCase):
                          ["HI", "1", "2", "3", "DONE"])
 
     def test_02_cload_no_stray_error(self):
-        # a stale GTARG after the load used to fire a bogus ?SYNTAX
+        # a stale GTARG after the load used to fire a bogus ?SN ERROR
         self.cload(record_save(['10 PRINT 1'], "T"), "T")
         self.assertEqual(self.command_output("LIST"), ["10 PRINT 1"])
-        self.assertNotIn("?SYNTAX", self.screen())
+        self.assertNotIn("?SN ERROR", self.screen())
 
     def test_03_recorded_bytes_match_tokenizer(self):
         prog = ['10 PRINT "HI"', '20 FOR I=1 TO 3', '30 PRINT I']
@@ -211,7 +211,7 @@ class TapeCase(unittest.TestCase):
                 b"\x0a\x00"        # line 10
                 b"\xd0\x00")       # body: token $d0, terminator
         self.cload(file_block(b"X", data), "X")
-        self.assertIn("?SYNTAX", self.screen())
+        self.assertIn("?SN ERROR", self.screen())
 
     def test_10_store_overflow_om(self):
         # 40 x 45-byte records: the load must end in ?OM once the
@@ -223,7 +223,7 @@ class TapeCase(unittest.TestCase):
     def test_11_body_over_63_syntax(self):
         data = (b"\x2d\x3b" + b"\x0a\x00" + b"A" * 70 + b"\x00")
         self.cload(file_block(b"X", data), "X")
-        self.assertIn("?SYNTAX", self.screen())
+        self.assertIn("?SN ERROR", self.screen())
 
     def test_12_for_depth_om(self):
         # control stack holds 6 frames ($3A90-$3B00 / 16): the 7th FOR
@@ -233,13 +233,13 @@ class TapeCase(unittest.TestCase):
                  for i in range(8)]
         for line in lines:
             enter(self.m, line)
-        self.assertEqual(self.command_output("RUN"), ["?OM"])
+        self.assertEqual(self.command_output("RUN"), ["?OM ERROR IN 70"])  # [C 2026-12-12] errors name the line
 
     def test_13_csave_name_errors(self):
-        self.assertEqual(self.command_output('CSAVE T'), ["?SYNTAX"])
-        self.assertEqual(self.command_output('CSAVE ""'), ["?SYNTAX"])
+        self.assertEqual(self.command_output('CSAVE T'), ["?SN ERROR"])
+        self.assertEqual(self.command_output('CSAVE ""'), ["?SN ERROR"])
         self.assertEqual(self.command_output('CSAVE "ABCDEFG"'),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
 
     def test_14_cload_then_edit(self):
         # the loaded program is ordinary program text: editable

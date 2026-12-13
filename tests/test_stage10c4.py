@@ -162,6 +162,6 @@ class FloatCase(unittest.TestCase):
     # errors -----------------------------------------------------------
     def test_14_division_by_zero(self):
         self.assertEqual(self.command_output("PRINT 1/0"),
-                         ["?SYNTAX"])
+                         ["?/0 ERROR"])
         # the REPL recovers
         self.assertEqual(self.command_output("PRINT 2+2"), ["4"])

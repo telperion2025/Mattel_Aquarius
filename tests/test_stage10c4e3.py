@@ -5,10 +5,10 @@ Semantics pinned here [C 2026-12-04, spec in stage-10.md 4e3]:
     0..255 (negative -> 0, >= 256 -> 255); n >= len keeps the
     whole string.  Results are zero-copy slices; assignment
     copies into the pool as in 4e2.
-  * MID$(s,start[,len]): start 0 is ?SYNTAX (ours; MS is ?FC);
+  * MID$(s,start[,len]): start 0 is ?SN ERROR (ours; MS is ?FC);
     a start past the end, or a negative len, gives the empty
     string; omitted or >= 256 len gives the whole tail.
-  * CHR$(n): n < 0 or > 255 is ?SYNTAX; CHR$(0) is allowed.
+  * CHR$(n): n < 0 or > 255 is ?SN ERROR; CHR$(0) is allowed.
   * The slice functions accept string expressions, not only
     literals and variables.
   * Bare L, C, M, R stay numeric variables (kwt miss).
@@ -116,7 +116,7 @@ class StringFunctionsCase(unittest.TestCase):
 
     def test_mid_start_zero_is_syntax(self):
         enter(self.m, 'PRINT MID$("ABCDE",0,1)')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_mid_assign_slice(self):
         # a slice assigned to a variable must survive the next line
@@ -140,11 +140,11 @@ class StringFunctionsCase(unittest.TestCase):
 
     def test_chr_over_range(self):
         enter(self.m, 'PRINT CHR$(256)')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_chr_negative(self):
         enter(self.m, 'PRINT CHR$(-1)')
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     # expressions as arguments
 
