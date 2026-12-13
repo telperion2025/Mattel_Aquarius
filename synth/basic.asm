@@ -66,6 +66,12 @@
 ;   RNDLAST $3A38    last RND value, 4 bytes (RND(0)) [10C-4b]
 ;   DATPTR  $3A3C  w  DATA scan cursor (0 = uninitialized) [10C-4d]
 ;   LBUF    $3A50    64-byte line buffer (NUL-terminated)
+;   STOPPED $38C8  b  1 = stopped by STOP, CONT may resume (dormant
+;                     monitor system area, like TAPENM) [10C-4g]
+;   CONTLN  $38CA  w  resume record (the link of the STOP line) [10C-4g]
+;   DEFNL   $38CC  b  DEF FN function letter [10C-5]
+;   DEFAL   $38CD  b  DEF FN argument letter [10C-5]
+;   DEFBUF  $38D0  48-byte DEF FN expression copy [10C-5]
 ;   CSPTR   $3A44  w  control stack pointer (init CSBASE)
 ;   PTOP    $3A46  w  program end (first free byte after the records)
 ;   LIMTMP  $3A48  w  FOR limit scratch
@@ -112,7 +118,7 @@ CSPTR   EQU $3A44
 PTOP    EQU $3A46
 VARSZ   EQU $68                 ; 26 x 4-byte float table above PTOP
 STRDSZ  EQU 78                  ; 26 x [len][ptr] string descriptors [10C-4e]
-ARDSZ   EQU 104                 ; reserved: 26 x [base][count] arrays [10C-4e]
+ARDSZ   EQU 156                 ; 26 x [base][count][cols] arrays [10C-4e/2-D]
 POLOFF  EQU VARSZ+STRDSZ+ARDSZ  ; pool base offset above PTOP [10C-4e]
 STRCAP  EQU $3F00               ; pool ceiling, CLOAD-safe [10C-4e]
 LIMTMP  EQU $3A48
@@ -153,6 +159,11 @@ FRAMESZ EQU $10
 ; TAPENAME at $38C0 (base RAM below the program store): the monitor
 ; is dormant while the bank runs.  [S 2026-11-30]
 TAPENM  EQU $38C0
+STOPPED EQU $38C8               ; b  1 = stopped by STOP; CONT resumes [10C-4g]
+CONTLN  EQU $38CA               ; w  resume record (link of the STOP line) [10C-4g]
+DEFNL   EQU $38CC               ; b  DEF FN function letter [10C-5]
+DEFAL   EQU $38CD               ; b  DEF FN argument letter [10C-5]
+DEFBUF  EQU $38D0               ; 48-byte DEF FN expression buffer [10C-5]
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
 
@@ -174,6 +185,8 @@ basic:
     ld hl,$0000
     ld (RNDLAST),hl
     ld (RNDLAST+2),hl
+    xor a
+    ld (STOPPED),a          ; cold start: nothing to continue [10C-4g]
 b_loop:
     ld hl,b_prompt
     call PRSTR
@@ -423,6 +436,8 @@ kwt_stmt:
     dw kws_end, x_end_body
     db 4
     dw kws_stop, x_stop_body
+    db 4
+    dw kws_cont, x_cont_body
     db 5
     dw kws_csave, x_csave
     db 5
@@ -431,9 +446,19 @@ kwt_stmt:
     dw kws_cload, x_cload
     db 3
     dw kws_dim, x_dim_body
+    db 3
+    dw kws_def, x_def_body
+    db 2
+    dw kws_on, x_on_body
+    db 5
+    dw kws_sound, x_sound_body
+    db 4
+    dw kws_pset, x_pset_body
+    db 6
+    dw kws_preset, x_preset_body
     db 0
 
-x_dim_body:                 ; DIM A(n), numeric 1-D [10C-4e4]
+x_dim_body:                 ; DIM A(n) / DIM A(m,n), numeric [10C-4e4/2-D]
     call parse_var
     call curch
     cp '$'
@@ -443,16 +468,54 @@ x_dim_body:                 ; DIM A(n), numeric 1-D [10C-4e4]
     call advcur
     call eval_or
     call nums
-    call ft16               ; HL = n
-    push hl
+    call ft16               ; HL = first bound n
+    bit 7,h
+    jp nz,b_err             ; negative bound
+    push hl                 ; n
     call curch              ; curch clobbers HL [10C-4e3 lesson]
+    cp ')'
+    jr z,dim_1d
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16               ; HL = second bound m
+    bit 7,h
+    jp nz,b_err
+    push hl                 ; m
+    call curch
     cp ')'
     jp nz,b_err
     call advcur
-    pop hl
-    bit 7,h
-    jp nz,b_err             ; negative n
+    pop de                  ; DE = m
+    pop hl                  ; HL = n
+    inc hl                  ; rows = n+1
+    inc de                  ; cols = m+1
+    ld a,h
+    or a
+    jp nz,b_om              ; rows > 255: beyond any pool [ours]
+    ld a,d
+    or a
+    jp nz,b_om              ; cols > 255 [ours]
+    ld b,h
+    ld c,l                  ; BC = rows
+    ld hl,$0000
+xdim_mul:                   ; HL = rows*cols (both <= 255: fits 16 bits)
+    ld a,b
+    or c
+    jr z,dim_alloc
+    add hl,de
+    jp c,b_om
+    dec bc
+    jr xdim_mul
+dim_1d:
+    call advcur             ; past ')'
+    pop hl                  ; HL = n
     inc hl                  ; count = n+1, indices 0..n
+    ld de,$0000             ; cols = 0: 1-D
+dim_alloc:                  ; HL = count, DE = cols
+    ld (STEPTMP),de         ; stash cols (idle in statements)
     ld b,h
     ld c,l                  ; BC = count
     ld a,(VARID)
@@ -500,6 +563,16 @@ dim_ok:
     ld (hl),c
     inc hl
     ld (hl),b               ; descriptor = [base w][count w]
+    inc hl
+    ld de,(STEPTMP)
+    ld (hl),e
+    inc hl
+    ld (hl),d               ; [cols w]; 0 = 1-D [2-D]
+    ld a,(VARID)
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)
     ex de,hl                ; HL = base; zero the elements (clr_vars
     ld (hl),$00             ; ldir pattern, [C 2026-11-30 lesson]);
     push hl                 ; save the source pointer: HL is the
@@ -551,18 +624,8 @@ x_assign:
     call nums               ; [10C-4e] a string assigned to a numeric var
     call fsto              ; var = FACC [10C-4d]
     jp es_next
-xa_arr:                     ; A(i) = expr [10C-4e4]
-    call advcur              ; past '('
-    call eval_or
-    call nums
-    call ft16               ; HL = index
-    push hl
-    call curch              ; curch clobbers HL [10C-4e3 lesson]
-    cp ')'
-    jp nz,b_err
-    call advcur
-    pop hl
-    call ar_elem            ; HL = &element [10C-4e4]
+xa_arr:                     ; A(i[,j]) = expr [10C-4e4/2-D]
+    call ar_sub              ; HL = &element (VARID set, cursor at '(')
     push hl                 ; target address across the RHS eval;
     call curch              ; b_err resets SP, so live pushes are safe
     cp '='
@@ -608,7 +671,9 @@ do_print:
     call curch
     or a
     jr z,pr_newline
-    call eval_or             ; quoted items arrive as string literals
+    ld de,kwt_pr
+    call kwt               ; TAB(/SPC( as print items [10C-5]; no match
+    call eval_or             ; falls through with the cursor untouched
     ld a,(STRFL)             ; string value? [10C-4e]
     or a
     jr nz,pr_sval
@@ -795,23 +860,40 @@ x_return_body:
                              ; (frame line 0) resumes the direct
                              ; line and b_loop finishes it.
 
-; END: stop execution silently; rest of line discarded [10C-4c]
+; END: stop execution silently; rest of line discarded [10C-4c].
+; END is not continuable, so it clears the STOP flag [10C-4g].
 x_end_body:
+    xor a
+    ld (STOPPED),a
+x_end_common:
     ld hl,$0000
     ld (CURLINE),hl
     ld (GTARG),hl
     ret
 
-; STOP: like END, prints BREAK IN <lineno> first [10C-4c]
+; STOP: like END, prints BREAK IN <lineno> first [10C-4c].  In program
+; mode the next record (this line's link) is saved as the CONT resume
+; point and STOPPED is set; direct-mode STOP is not continuable [10C-4g]
 x_stop_body:
     call isdir
-    jr z,xs_got
+    jr z,xs_direct
+    ld hl,(CURLINE)
+    ld e,(hl)
     inc hl
-    inc hl                   ; skip the record link: lineno at +2
+    ld d,(hl)
+    ld (CONTLN),de          ; resume at the next record (rest of the
+    ld a,$01                ; STOP line is discarded, MS behaviour)
+    ld (STOPPED),a
+    inc hl                  ; lineno at +2
     ld e,(hl)
     inc hl
     ld d,(hl)
     ex de,hl
+    jr xs_got
+xs_direct:
+    xor a
+    ld (STOPPED),a          ; direct STOP cannot be continued
+    ld hl,$0000
 xs_got:
     ld (STEPTMP),hl          ; idle in statements (NEXT is transient)
     ld hl,b_breakmsg
@@ -819,7 +901,29 @@ xs_got:
     ld hl,(STEPTMP)
     call prnum
     call NEWLINE
-    jp x_end_body            ; [10C-4d] shared ending
+    jp x_end_common         ; [10C-4d] shared ending
+
+; CONT: resume after STOP [10C-4g].  No argument; ?SYNTAX when there is
+; nothing to continue (ours; MS prints Can't continue).  Resumes at the
+; saved record via the run loop; a saved link of 0 (STOP on the last
+; line) just returns to the prompt.
+x_cont_body:
+    call curch
+    or a
+    jp nz,b_err             ; CONT takes no argument
+    ld a,(STOPPED)
+    or a
+    jp z,b_err              ; not stopped
+    xor a
+    ld (STOPPED),a
+    ld hl,(CONTLN)
+    ld a,h
+    or l
+    ret z                   ; stopped at the end: back to the prompt
+    ld (CURLINE),hl
+    ld hl,$0000
+    ld (GTARG),hl
+    jp run_loop
 
 ; CLEAR: clear the variables only [10C-4c]
 x_clear_body:
@@ -1379,6 +1483,13 @@ f_var:
     jr z,f_vars              ; string variable [10C-4e]
     cp '('
     jr z,f_arr               ; array reference [10C-4e4]
+    cp 'N'
+    jr nz,fv_nofn
+    ld a,e
+    cp 5                     ; 'F': FNx( user function [10C-5]
+    jr nz,fv_nofn
+    jp f_fn
+fv_nofn:
     ld a,e
     call varptr             ; HL = &var
     ld de,FACC              ; [C 2026-11-30] was reversed; it only
@@ -1400,20 +1511,10 @@ f_vars:                     ; string var load [10C-4e]
     ld d,(hl)
     ld (SPTR),de
     jp fss
-f_arr:                      ; A(i) reference [10C-4e4]
+f_arr:                      ; A(i[,j]) reference [10C-4e4/2-D]
     ld a,e
     ld (VARID),a             ; letter index
-    call advcur              ; past '('
-    call eval_or
-    call nums
-    call ft16               ; HL = index
-    push hl
-    call curch              ; curch clobbers HL [10C-4e3 lesson]
-    cp ')'
-    jp nz,b_err
-    call advcur
-    pop hl
-    call ar_elem            ; HL = &element [10C-4e4]
+    call ar_sub              ; HL = &element (cursor at '(')
     ld de,FACC
     call fmov4
     jp fclr
@@ -1490,10 +1591,11 @@ svarptr:                ; A = letter -> HL = &string descriptor [10C-4e]
     add hl,de
     ret
 
-ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4]
-    add a,a               ; A*4; [base w][count w] at PTOP+VARSZ+STRDSZ
+ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4/2-D]
+    add a,a               ; A*6; [base w][count w][cols w] at
+    ld e,a                ; PTOP+VARSZ+STRDSZ; cols = 0 means 1-D
     add a,a
-    ld e,a
+    add a,e
     ld d,$00
     ld hl,(PTOP)
     add hl,de
@@ -1501,7 +1603,7 @@ ar_dptr:                ; A = letter idx -> HL = &array descriptor [10C-4e4]
     add hl,de
     ret
 
-ar_elem:                ; HL = index, VARID set -> HL = &element [10C-4e4]
+ar_elem:                ; HL = index, VARID set -> HL = &element (1-D) [10C-4e4/2-D]
     bit 7,h
     jp nz,b_err           ; negative index
     ld (FTMP),hl          ; index stash: ar_elem is self-contained,
@@ -1516,6 +1618,15 @@ ar_elem:                ; HL = index, VARID set -> HL = &element [10C-4e4]
     inc hl
     ld a,(hl)
     ld b,a                ; BC = count
+    push de               ; save base: the cols check needs E and the
+    inc hl                ; element address below still needs DE
+    ld a,(hl)
+    ld e,a
+    inc hl
+    ld a,(hl)
+    or e
+    pop de                ; pop does not touch flags
+    jp nz,b_err           ; 2-D array referenced with one index [2-D]
     ld a,b
     or c
     jp z,b_err            ; undimensioned [spec]
@@ -1535,6 +1646,100 @@ ae_in:
     add hl,hl
     add hl,de             ; element address
     ret
+
+; ar_sub: VARID set, cursor at '(' -> HL = &element, for A(i) and
+; A(i,j) alike [2-D].  1-D routes through ar_elem; 2-D computes the
+; linear index i*cols+j (j < cols and linear < count together prove
+; i < rows, since count = rows*cols).
+ar_sub:
+    call advcur           ; past '('
+    call eval_or
+    call nums
+    call ft16             ; HL = i
+    bit 7,h
+    jp nz,b_err
+    push hl               ; stash i on the stack: FWRK is float scratch
+                          ; and the second eval_or clobbers it
+    call curch
+    cp ')'
+    jr z,ars_1d
+    cp ','
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16             ; HL = j
+    bit 7,h
+    jp nz,b_err
+    ld (FTMP),hl          ; stash j (ar_dptr/curch never touch FTMP)
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    ld a,(VARID)
+    call ar_dptr          ; HL = &descriptor
+    inc hl
+    inc hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)             ; BC = count
+    inc hl
+    ld e,(hl)
+    inc hl
+    ld d,(hl)             ; DE = cols
+    ld a,d
+    or e
+    jp z,b_err            ; 1-D array referenced with two indices
+    ld hl,(FTMP)          ; HL = j
+    or a
+    sbc hl,de
+    jp nc,b_err           ; j >= cols
+    pop hl                ; HL = i
+    push hl               ; sbc below clobbers HL: keep i for the loop
+    or a
+    sbc hl,bc
+    jp nc,b_err           ; i >= count (hence i >= rows too)
+    pop hl                ; HL = i again
+    ; HL = i*cols by repeated addition; i < count <= pool/4 so the
+    ; loop is short and the product cannot overflow 16 bits
+    ld b,h
+    ld c,l                ; BC = i (counter)
+    ld hl,$0000           ; accumulator
+ars_mul:
+    ld a,b
+    or c
+    jr z,ars_madd
+    add hl,de
+    jp c,b_err            ; 16-bit overflow [ours]
+    dec bc
+    jr ars_mul
+ars_madd:
+    ld de,(FTMP)          ; DE = j
+    add hl,de             ; HL = linear = i*cols + j
+    jp c,b_err
+    push hl               ; save linear
+    ld a,(VARID)
+    call ar_dptr
+    ld e,(hl)
+    inc hl
+    ld d,(hl)             ; DE = base
+    inc hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)             ; BC = count
+    pop hl                ; HL = linear
+    or a
+    sbc hl,bc
+    jp nc,b_err           ; linear >= count
+    add hl,bc
+    add hl,hl             ; *4
+    add hl,hl
+    add hl,de             ; + base: element address
+    ret
+ars_1d:
+    call advcur           ; past ')'
+    pop hl                ; HL = i
+    jp ar_elem
 spool:                  ; A = len -> HL = fresh pool block; ?OM [10C-4e]
     ld e,a               ; the block is STRTOP..STRTOP+len and
     ld d,$00             ; STRTOP advances past it [10C-4e2 fix]
@@ -1894,6 +2099,939 @@ fink:                   ; INKEY$: non-blocking key poll [10C-4f]
     ld (SLEN),a
     jp fss
 
+; ---------------------------------------------------------------------------
+; Tier 2 [10C-5, spec in stage-10.md]: trig + LOG/EXP, DEF FN, ON..GOTO,
+; TAB(/SPC(, SOUND, PSET/PRESET/POINT, USR.  Semantics are ours where MS is
+; underdetermined (documented in stage-10.md).  MBF constants below use the
+; standard 4-byte Microsoft Binary Format (hidden leading mantissa bit).
+; ---------------------------------------------------------------------------
+
+f2op:                     ; FOP = FACC [10C-5]
+    ld hl,FACC
+    ld de,FOP
+    jp fmov4
+op2f:                     ; FACC = FOP [10C-5]
+    ld hl,FOP
+    ld de,FACC
+    jp fmov4
+
+i2f:                      ; HL (signed) -> FACC [10C-5]
+    bit 7,h
+    jr z,i2f_abs
+    call neghl
+    ld a,$80
+    jr i2f_go
+i2f_abs:
+    xor a
+i2f_go:
+    ld (FPRN+7),a         ; $80 = negative (idle outside f_int)
+    ld a,l
+    ld (FWRK),a
+    ld a,h
+    ld (FWRK+1),a
+    xor a
+    ld (FWRK+2),a
+    ld (FWRK+3),a
+    call fl32             ; FACC = |x|
+    ld a,(FPRN+7)
+    or a
+    ret z
+    jp fneg
+
+; EXP(x) = e^x: k = round(x*log2e), r = x - k*ln2, e^r by Horner over
+; 1/12..1/2 then 1 + r*acc, scaled by 2^k through the exponent byte [10C-5]
+fexp:
+    call fk_paren
+    ld a,(FACC)
+    or a
+    jp z,fone
+    call fsave            ; FTMP = x
+    ld hl,c_log2e
+    ld de,FOP
+    call fmov4
+    call fmul             ; FACC = x*log2e
+    ld a,(FACC+3)
+    bit 7,a
+    jr z,fexp_p
+    ld hl,c_mhalf
+    jr fexp_h
+fexp_p:
+    ld hl,c_phalf
+fexp_h:
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = x*log2e +/- 0.5
+    call ft16             ; HL = k
+    push hl
+    call i2f              ; FACC = k
+    ld hl,c_ln2
+    ld de,FOP
+    call fmov4
+    call fmul             ; FACC = k*ln2
+    call f2op             ; FOP = k*ln2
+    call fload            ; FACC = x
+    call fsub             ; FACC = k*ln2 - x
+    call fneg             ; FACC = r = x - k*ln2
+    call fsave            ; FTMP = r
+    ld hl,c_expt+40       ; &1/12
+    ld de,FACC
+    call fmov4            ; acc = 1/12
+    ld hl,c_expt+40
+    ld (FPRN+5),hl        ; walking const pointer (FPRN+5 idle here)
+    ld b,10               ; consts 1/11 .. 1/2
+fexp_l:
+    push bc
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = r
+    call fmul             ; FACC = acc*r
+    ld hl,(FPRN+5)
+    dec hl
+    dec hl
+    dec hl
+    dec hl
+    ld (FPRN+5),hl
+    ld de,FOP
+    call fmov4            ; FOP = const
+    call fadd             ; FACC = acc*r + const
+    pop bc
+    djnz fexp_l
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = r
+    call fmul             ; FACC = acc*r
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 + r*acc
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = r
+    call fmul             ; FACC = r*(1 + r*acc)
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 + r + r^2*acc = e^r
+    pop hl                ; k
+    ld a,(FACC)
+    add a,l               ; exponent += k (mod 256 handles the sign)
+    ld (FACC),a
+    ret
+
+; LOG(x) = ln x: split x = m*2^k (m in [1,2) via exponent byte 128), then
+; ln x = k*ln2 + 2*z*(1 + z^2*(1/3 + z^2*(1/5 + ...))), z = (m-1)/(m+1)
+flog:
+    call fk_paren
+    ld a,(FACC+3)
+    bit 7,a
+    jp nz,b_err           ; log of a negative
+    ld a,(FACC)
+    or a
+    jp z,b_err            ; log(0)
+    ld a,(FACC)
+    sub $81
+    ld l,a
+    sbc a,a
+    ld h,a                ; HL = k = e-129, signed
+    push hl
+    ld a,$81
+    ld (FACC),a           ; FACC = m = frac*2 in [1,2) (mantissa is [0.5,1))
+    call f2op             ; FOP = m
+    ld hl,c_one
+    ld de,FACC
+    call fmov4
+    call fsub             ; FACC = m - 1
+    call fsave            ; FTMP = m-1
+    call op2f             ; FACC = m
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = m + 1
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = m-1
+    call fdiv             ; FACC = (m-1)/(m+1) = z
+    call fsave            ; FTMP = z
+    ld hl,c_atnt+32       ; &1/19
+    ld de,FACC
+    call fmov4            ; acc = 1/19
+    ld hl,c_atnt+32
+    ld (FPRN+5),hl
+    ld b,8                ; consts 1/17 .. 1/3
+flog_l:
+    push bc
+    call fpush            ; fs: [acc]
+    call fload            ; FACC = z
+    call f2op             ; FOP = z
+    call fmul             ; FACC = z^2
+    call f2op             ; FOP = z^2
+    call fpop             ; FACC = acc
+    call fmul             ; FACC = acc * z^2
+    ld hl,(FPRN+5)
+    dec hl
+    dec hl
+    dec hl
+    dec hl
+    ld (FPRN+5),hl
+    ld de,FOP
+    call fmov4            ; FOP = const
+    call fadd             ; FACC = z^2*acc + const
+    pop bc
+    djnz flog_l
+    call fpush            ; fs: [S]
+    call fload            ; FACC = z
+    call f2op             ; FOP = z
+    call fmul             ; FACC = z^2
+    call f2op             ; FOP = z^2
+    call fpop             ; FACC = S
+    call fmul             ; FACC = S * z^2
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 + z^2*S
+    call f2op             ; FOP = 1 + z^2*S
+    call fload            ; FACC = z
+    call fmul             ; FACC = z*(1 + z^2*S)
+    ld hl,c_two
+    ld de,FOP
+    call fmov4
+    call fmul             ; FACC = ln m
+    call fsave            ; FTMP = ln m
+    pop hl                ; k
+    ld a,h
+    or l
+    jr z,flog_done
+    push hl
+    call i2f              ; FACC = k
+    ld hl,c_ln2
+    ld de,FOP
+    call fmov4
+    call fmul             ; FACC = k*ln2
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = ln m
+    call fadd             ; FACC = k*ln2 + ln m
+    pop hl                ; balance
+flog_done:
+    ret
+
+; SIN: reduce mod 2pi into [-pi/4, pi/4] with a sign flag, then Horner
+; sin x = x*(1 - x^2*(1/6 - x^2*(1/120 - x^2*(1/5040 - x^2/362880))))
+fsin:
+    call fk_paren
+fsin_core:                 ; preserves FTMP (callers keep values there)
+    ld hl,(FTMP)
+    push hl
+    ld hl,(FTMP+2)
+    push hl
+    xor a
+    ld (FPRN+7),a         ; negate flag
+fsin_m:
+    ld hl,c_2pi
+    ld de,FOP
+    call fmov4
+    call fcmp             ; C set when FOP < FACC (i.e. FACC > 2pi)
+    jr nc,fsin_mn
+    call f2op             ; FOP = x
+    ld hl,c_2pi
+    ld de,FACC
+    call fmov4
+    call fsub             ; FACC = x - 2pi
+    jr fsin_m
+fsin_mn:
+    ld a,(FACC+3)
+    bit 7,a
+    jr z,fsin_q
+    ld hl,c_2pi
+    ld de,FOP
+    call fmov4
+    call fadd             ; x + 2pi
+    jr fsin_mn
+fsin_q:
+    ld hl,c_pi
+    ld de,FOP
+    call fmov4
+    call fcmp
+    jr nc,fsin_q2         ; x <= pi
+    call f2op             ; FOP = x
+    ld hl,c_pi
+    ld de,FACC
+    call fmov4
+    call fsub             ; FACC = x - pi; sin x = -sin(x-pi)
+    ld a,(FPRN+7)
+    xor $01
+    ld (FPRN+7),a
+fsin_q2:                  ; x in (pi/2, pi]: sin x = sin(pi - x)
+    ld hl,c_pi2
+    ld de,FOP
+    call fmov4
+    call fcmp
+    jr nc,fsin_t
+    ld hl,c_pi
+    ld de,FOP
+    call fmov4
+    call fsub             ; FACC = FOP - FACC = pi - x
+fsin_t:                   ; x in [0, pi/2]: Horner on x^2 over 1/3!..1/15!
+    call fpush            ; fs: [x]
+    call f2op             ; FOP = x
+    call fmul             ; FACC = x^2
+    call fsave            ; FTMP = x^2 (const loads below clobber FOP)
+    ld hl,c_sint+24       ; &1/15!
+    ld de,FACC
+    call fmov4            ; acc = 1/15!
+    ld hl,c_sint+24
+    ld (FPRN+5),hl
+    ld b,6                ; consts 1/13! .. 1/3!
+fsin_l:
+    push bc
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4            ; FOP = x^2
+    call fmul             ; FACC = acc * x^2 = t
+    call fpush            ; fs: [x, t]
+    ld hl,(FPRN+5)
+    dec hl
+    dec hl
+    dec hl
+    dec hl
+    ld (FPRN+5),hl
+    ld de,FOP
+    call fmov4            ; FOP = const
+    call fpop             ; FACC = t
+    call fsub             ; FACC = FOP - FACC = const - t = new acc
+    pop bc
+    djnz fsin_l
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4            ; FOP = x^2
+    call fmul             ; FACC = acc * x^2
+    call fneg
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 - x^2*acc = S
+    call fsave            ; FTMP = S
+    call fpop             ; FACC = x
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = S
+    call fmul             ; FACC = x*S = sin x
+    ld a,(FPRN+7)
+    or a
+    jr z,fsin_rx
+    call fneg
+fsin_rx:
+    pop hl
+    ld (FTMP+2),hl
+    pop hl
+    ld (FTMP),hl
+    ret
+
+fcos:                     ; COS(x) = SIN(x + pi/2) [10C-5]
+    call fk_paren
+    ld hl,c_pi2
+    ld de,FOP
+    call fmov4
+    call fadd
+    jp fsin_core
+
+ftan:                     ; TAN(x) = SIN(x)/COS(x) [10C-5]
+    call fk_paren
+    call fpush            ; fs: [x]
+    call fsin_core        ; FACC = sin x
+    call fsave            ; FTMP = sin x
+    call fpop             ; FACC = x
+    ld hl,c_pi2
+    ld de,FOP
+    call fmov4
+    call fadd
+    call fsin_core        ; FACC = cos x
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = sin x
+    call fdiv             ; FACC = sin/cos
+    ret
+
+; ATN(x): shrink twice via z = x/(1+sqrt(1+x^2)), Taylor on z, unscale [10C-5]
+fatn:
+    call fk_paren
+    ld a,(FACC+3)
+    ld (FPRN+7),a         ; sign bit
+    and $7f
+    ld (FACC+3),a         ; |x|
+    xor a
+    ld (FPRN+4),a         ; complement flag (FPRN+5/6 are the Horner ptr)
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fcmp
+    jr nc,fatn_sh         ; |x| <= 1
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fdiv             ; FACC = FOP/FACC = 1/x
+    ld a,$01
+    ld (FPRN+4),a
+fatn_sh:
+    ld b,2
+fatn_sl:                  ; z = x/(1+sqrt(1+x^2)); x kept on the float
+    push bc               ; stack (fsqr clobbers FTMP)
+    call fpush            ; fs: [x]
+    call f2op             ; FOP = x
+    call fmul             ; x^2
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; 1 + x^2
+    call f_sqr            ; sqrt(1+x^2) (fsqr is the keyword wrapper)
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 + sqrt(1+x^2)
+    call fsave            ; FTMP = 1+sqrt (fsqr already ran)
+    call fpop             ; FACC = x
+    call f2op             ; FOP = x
+    call fload            ; FACC = 1+sqrt
+    call fdiv             ; FACC = FOP/FACC = z
+    pop bc
+    djnz fatn_sl
+    call fpush            ; fs: [z]
+    call f2op             ; FOP = z
+    call fmul             ; FACC = z^2
+    call fsave            ; FTMP = z^2 (const loads below clobber FOP)
+    ld hl,c_atnt+24       ; &1/15
+    ld de,FACC
+    call fmov4            ; acc = 1/15
+    ld hl,c_atnt+24
+    ld (FPRN+5),hl
+    ld b,6                ; consts 1/13 .. 1/3
+fatn_l:
+    push bc
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4            ; FOP = z^2
+    call fmul             ; FACC = acc * z^2 = t
+    call fpush            ; fs: [z, t]
+    ld hl,(FPRN+5)
+    dec hl
+    dec hl
+    dec hl
+    dec hl
+    ld (FPRN+5),hl
+    ld de,FOP
+    call fmov4            ; FOP = const
+    call fpop             ; FACC = t
+    call fsub             ; FACC = const - t = new acc
+    pop bc
+    djnz fatn_l
+    ld hl,FTMP
+    ld de,FOP
+    call fmov4            ; FOP = z^2
+    call fmul             ; FACC = acc * z^2
+    call fneg
+    ld hl,c_one
+    ld de,FOP
+    call fmov4
+    call fadd             ; FACC = 1 - z^2*acc = S
+    call fsave            ; FTMP = S
+    call fpop             ; FACC = z
+    ld de,FOP
+    ld hl,FTMP
+    call fmov4            ; FOP = S
+    call fmul             ; FACC = z*S = atn z
+    ld hl,c_four
+    ld de,FOP
+    call fmov4
+    call fmul             ; * 4 (two shrink steps)
+    ld a,(FPRN+4)
+    or a
+    jr z,fatn_sg
+    ld hl,c_pi2
+    ld de,FOP
+    call fmov4
+    call fsub             ; FACC = FOP - FACC = pi/2 - atn(1/x)
+fatn_sg:
+    ld a,(FPRN+7)
+    bit 7,a
+    ret z
+    jp fneg
+
+; DEF FNx(y)=expr: store fn letter, arg letter, 48-byte copy of the expr
+x_def_body:
+    call curch
+    cp 'F'
+    jp nz,b_err
+    call advcur
+    call curch
+    cp 'N'
+    jp nz,b_err
+    call advcur
+    call curch
+    call parse_var        ; VARID = fn letter
+    ld a,(VARID)
+    ld (DEFNL),a
+    call curch
+    cp '('
+    jp nz,b_err
+    call advcur
+    call curch
+    sub 'A'
+    jp c,b_err
+    cp 26
+    jp nc,b_err
+    ld (DEFAL),a
+    call advcur
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    call curch
+    cp '='
+    jp nz,b_err
+    call advcur
+    ld hl,(CURPTR)
+    ld de,DEFBUF
+    ld b,47
+x_def_cp:
+    ld a,(hl)
+    or a
+    jr z,x_def_done
+    ld (de),a
+    inc hl
+    inc de
+    djnz x_def_cp
+x_def_done:
+    ld (CURPTR),hl        ; consume the expression text
+    xor a
+    ld (de),a
+    jp es_next
+
+; FNx(arg): bind the arg var, eval the stored expression, restore [10C-5]
+f_fn:
+    ld a,(VARID)
+    push af               ; caller's VARID (x_assign stores via VARID)
+    call advcur           ; past 'N'
+    call curch
+    call parse_var        ; VARID = fn letter
+    ld a,(VARID)
+    ld hl,DEFNL
+    cp (hl)
+    jp nz,b_err           ; undefined FN
+    call curch
+    cp '('
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums             ; FACC = arg value
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    ld a,(DEFAL)
+    ld (VARID),a
+    call varptr           ; HL = &arg var
+    push hl               ; stack: [&var] (floats must stay on top)
+    ld de,FOP
+    call fmov4            ; FOP = old arg value
+    call fpush            ; fs: [&var, arg]
+    call fpop             ; FACC = arg value
+    call fsto             ; arg var = arg value
+    call op2f             ; FACC = old
+    call fpush            ; fs: [&var, old]
+    ld hl,(CURPTR)
+    push hl               ; stack: [&var, old, curptr]
+    ld hl,DEFBUF
+    ld (CURPTR),hl
+    call eval_expr        ; FTMP is NOT safe across this (SQR/POW)
+    call nums
+    pop hl
+    ld (CURPTR),hl        ; stack: [&var, old]
+    call fsave            ; FTMP = fn result
+    call fpop             ; FACC = old arg value
+    pop de                ; DE = &arg var
+    ld hl,FACC
+    call fmov4            ; arg var = old value
+    call fload            ; FACC = fn result
+    pop af
+    ld (VARID),a          ; restore the caller's target letter
+    jp fclr
+
+; ON expr GOTO n1,n2,... : n-th line number; n < 1 or past the list is
+; ?SYNTAX (ours; MS says Illegal function call) [10C-5]
+x_on_body:
+    call eval_or
+    call nums
+    call ft16             ; HL = n
+    push hl
+    call skipsp
+    call curch
+    cp 'G'
+    jp nz,b_err
+    call advcur
+    call curch
+    cp 'O'
+    jp nz,b_err
+    call advcur
+    call curch
+    cp 'T'
+    jp nz,b_err
+    call advcur
+    call curch
+    cp 'O'
+    jp nz,b_err
+    call advcur
+    pop hl                ; n
+    ld a,h
+    or l
+    jp z,b_err            ; ON 0
+    dec hl                ; entries to skip
+    push hl
+x_on_skip:                ; counter lives on the stack (ft16 clobbers HL)
+    pop hl
+    ld a,h
+    or l
+    jr z,x_on_go
+    push hl
+    call skipsp
+    call f_num
+    call ft16
+    call skipsp
+    ld a,','
+    call chkch
+    jp nz,b_err
+    pop hl
+    dec hl
+    push hl
+    jr x_on_skip
+x_on_go:
+    call skipsp
+    call f_num
+    call ft16             ; HL = target line
+    ld a,h
+    or l
+    jp z,b_err
+    ld (GTARG),hl
+x_on_tail:                ; discard the rest of the list
+    call skipsp
+    call curch
+    cp ','
+    jr nz,x_on_end
+    call advcur
+    call skipsp
+    call f_num
+    call ft16
+    jr x_on_tail
+x_on_end:
+    call curch
+    or a
+    jp nz,b_err
+    jp es_next
+
+; SOUND pitch,dur: AY-3-8910 channel A tone via ports $F7 (select) / $F6
+; (data); dur is accepted but the tone stays on [10C-5, ours]
+x_sound_body:
+    call eval_or
+    call nums
+    call ft16u            ; pitch
+    push hl
+    call skipsp
+    ld a,','
+    call chkch
+    jp nz,b_err
+    call eval_or
+    call nums
+    call ft16u            ; dur
+    pop hl                ; pitch
+    ld a,$00
+    out ($f7),a
+    ld a,l
+    out ($f6),a
+    ld a,$01
+    out ($f7),a
+    ld a,h
+    and $0f
+    out ($f6),a
+    ld a,$08
+    out ($f7),a
+    ld a,$0f
+    out ($f6),a
+    ld a,$07
+    out ($f7),a
+    ld a,$3e
+    out ($f6),a
+    jp es_next
+
+; PSET/PRESET(x,y): 80x24 grid, two horizontal pixels per character cell;
+; the cell byte at $3000+y*40+(x>>1) holds bit0 = left pixel, bit1 = right
+x_pset_body:
+    ld a,$01
+    jr x_pp
+x_preset_body:
+    xor a
+x_pp:                     ; A = 1 set / 0 clear; cursor at '('
+    push af
+    call skipsp
+    call curch
+    cp '('
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16u            ; HL = x
+    ld a,h
+    or a
+    jp nz,b_err
+    ld a,l
+    cp 80
+    jp nc,b_err           ; x >= 80
+    push hl               ; [flag, x]
+    call skipsp
+    ld a,','
+    call chkch
+    jp nz,b_err
+    call eval_or
+    call nums
+    call ft16u            ; HL = y
+    ld a,h
+    or a
+    jp nz,b_err
+    ld a,l
+    cp 24
+    jp nc,b_err           ; y >= 24
+    push hl               ; [flag, x, y]
+    call skipsp
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop bc                ; BC = y (advcur clobbered HL)
+    ld hl,$3000
+x_pp_yl:
+    ld a,b
+    or c
+    jr z,x_pp_yd
+    ld de,40
+    add hl,de
+    dec bc
+    jr x_pp_yl
+x_pp_yd:
+    pop de                ; DE = x; stack: [flag]
+    ld a,e
+    and $01
+    ld c,a                ; C = bit index = x&1 (before the shift)
+    srl d
+    rr e                  ; DE = x>>1
+    add hl,de             ; HL = &cell
+    pop af                ; A = set/clear flag
+    ld b,a                ; B = flag
+    ld a,$01
+    inc c
+x_pp_mk:
+    dec c
+    jr z,x_pp_mkd
+    add a,a
+    jr x_pp_mk
+x_pp_mkd:
+    ld c,a                ; C = mask
+    ld a,b
+    or a
+    jr z,x_pp_clr
+    ld a,(hl)
+    or c
+    ld (hl),a
+    jp es_next
+x_pp_clr:
+    ld a,c
+    cpl
+    ld c,a
+    ld a,(hl)
+    and c
+    ld (hl),a
+    jp es_next
+
+; POINT(x,y): -1 when the pixel is set, 0 otherwise [10C-5]
+fpoint:
+    call skipsp
+    call curch
+    cp '('
+    jp nz,b_err
+    call advcur
+    call eval_or
+    call nums
+    call ft16u            ; x
+    ld a,h
+    or a
+    jp nz,b_err
+    ld a,l
+    cp 80
+    jp nc,b_err
+    push hl
+    call skipsp
+    ld a,','
+    call chkch
+    jp nz,b_err
+    call eval_or
+    call nums
+    call ft16u            ; y
+    ld a,h
+    or a
+    jp nz,b_err
+    ld a,l
+    cp 24
+    jp nc,b_err
+    ld b,h
+    ld c,l                ; BC = y (before advcur clobbers HL)
+    call skipsp
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    ld hl,$3000
+fpoint_yl:
+    ld a,b
+    or c
+    jr z,fpoint_yd
+    ld de,40
+    add hl,de
+    dec bc
+    jr fpoint_yl
+fpoint_yd:
+    pop de
+    ld a,e
+    and $01
+    ld c,a                ; bit index = x&1
+    srl d
+    rr e
+    add hl,de
+    ld a,$01
+    inc c
+fpoint_mk:
+    dec c
+    jr z,fpoint_mkd
+    add a,a
+    jr fpoint_mk
+fpoint_mkd:
+    ld c,a                ; C = mask
+    ld a,(hl)
+    and c
+    jr z,fpoint_0
+    ld hl,c_mone          ; POINT set: -1 (MS convention)
+    ld de,FACC
+    call fmov4
+    ret
+fpoint_0:
+    call fzero
+    ret
+
+; USR(addr): call the ML routine at addr; it returns its result in FACC
+fusr:
+    call fk_paren
+    call ft16u
+    ld de,usr_ret
+    push de
+    push hl
+    ret                   ; jp (hl), with usr_ret beneath on the stack
+usr_ret:
+    ret
+
+; TAB(n)/SPC(n) as PRINT items [10C-5]
+kwt_pr:
+    db 4
+    dw kws_tab_p, pr_tab
+    db 4
+    dw kws_spc_p, pr_spc
+    db 0
+
+pr_tab:                   ; TAB(n): spaces up to column n (CURCOL $3881);
+    call eval_or          ; n <= current column prints a newline (MS)
+    call nums
+    call ft16u
+    ld a,l                ; save n: advcur clobbers HL
+    push af
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop af
+    ld hl,$3881
+    ld c,(hl)
+    sub c                 ; A = n - col
+    jr c,pr_tab_nl
+    jp z,pr_sep
+    ld b,a
+pr_tab_l:
+    ld a,' '
+    call putcb
+    djnz pr_tab_l
+    jp pr_sep
+pr_tab_nl:
+    call NEWLINE
+    jp pr_sep
+
+pr_spc:                   ; SPC(n): n spaces
+    call eval_or
+    call nums
+    call ft16u
+    ld a,l                ; save n: advcur clobbers HL
+    push af
+    call curch
+    cp ')'
+    jp nz,b_err
+    call advcur
+    pop af
+    or a
+    jp z,pr_sep
+    ld b,a
+pr_spc_l:
+    ld a,' '
+    call putcb
+    djnz pr_spc_l
+    jp pr_sep
+
+; MBF constants [10C-5]
+c_one:   db $81,$00,$00,$00
+c_two:   db $82,$00,$00,$00
+c_four:  db $83,$00,$00,$00
+c_phalf: db $80,$00,$00,$00
+c_mhalf: db $80,$00,$00,$80
+c_ln2:   db $80,$18,$72,$31
+c_log2e: db $81,$3b,$aa,$38
+c_pi:    db $82,$db,$0f,$49
+c_pi2:   db $81,$db,$0f,$49
+c_pi4:   db $80,$db,$0f,$49
+c_2pi:   db $83,$db,$0f,$49
+c_mone:  db $81,$00,$00,$80
+c_expt:                   ; 1/2! .. 1/12!, ascending; Horner starts at +40
+    db $80,$00,$00,$00
+    db $7e,$ab,$aa,$2a
+    db $7c,$ab,$aa,$2a
+    db $7a,$89,$88,$08
+    db $77,$61,$0b,$36
+    db $74,$01,$0d,$50
+    db $71,$01,$0d,$50
+    db $6e,$1d,$ef,$38
+    db $6b,$7e,$f2,$13
+    db $67,$2b,$32,$57
+    db $64,$c7,$76,$0f
+c_sint:                   ; 1/3! .. 1/15!, ascending; Horner starts at +24
+    db $7e,$ab,$aa,$2a
+    db $7a,$89,$88,$08
+    db $74,$01,$0d,$50
+    db $6e,$1d,$ef,$38
+    db $67,$2b,$32,$57
+    db $60,$31,$92,$30
+    db $58,$9f,$3f,$57
+c_atnt:                   ; 1/3 .. 1/19 odd, ascending; Horner starts at +32/+24
+    db $7f,$ab,$aa,$2a
+    db $7e,$cd,$cc,$4c
+    db $7e,$25,$49,$12
+    db $7d,$39,$8e,$63
+    db $7d,$8c,$2e,$3a
+    db $7d,$d9,$89,$1d
+    db $7d,$89,$88,$08
+    db $7c,$f1,$f0,$70
+    db $7c,$36,$94,$57
+
 putc_v:                 ; PUTC with optional STR$ capture [10C-4f]
     push af
     push hl
@@ -1945,6 +3083,22 @@ kwt_fn:
     dw kws_str_d, fstr
     db 6
     dw kws_inkey_d, fink
+    db 3
+    dw kws_sin, fsin
+    db 3
+    dw kws_cos, fcos
+    db 3
+    dw kws_tan, ftan
+    db 3
+    dw kws_atn, fatn
+    db 3
+    dw kws_log, flog
+    db 3
+    dw kws_exp, fexp
+    db 3
+    dw kws_usr, fusr
+    db 5
+    dw kws_point, fpoint
     db 0
 
 fint:
@@ -5520,6 +6674,8 @@ clr_vars:
     ld (STRTOP),hl
     ld hl,$0000
     ld (DATPTR),hl          ; data cursor invalid too [10C-4d]
+    xor a
+    ld (STOPPED),a          ; RUN/NEW/CLEAR/edit kill CONT [10C-4g]
     ret
 
 b_err:                       ; reached by call/jp/jr alike; SP unwinds
