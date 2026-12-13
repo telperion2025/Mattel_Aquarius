@@ -185,6 +185,7 @@ GCPTR   EQU $39A8               ; w  &pointer field of the last gc_ref
 GCI     EQU $39AA               ; b  ref index 0..51
 GCX     EQU $39AB               ; b  extent changed flag
 RDKIND  EQU $39AC               ; b  READ target: 0 numeric, 1 string
+CLRP    EQU $39AF               ; w  CLOAD buffer cursor [C 2026-12-13]
 GCJ     EQU $39AD               ; w  string GC: element index
 GCLOW   EQU 64                  ; GC when less pool than this is free
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
@@ -275,7 +276,7 @@ rl_done:
 ; ---------------------------------------------------------------------------
 gt_line:               ; (GTARG) number -> CURLINE record; clears GTARG
     call find_line
-    jp c,b_err               ; missing target
+    jp c,b_ul                ; missing target: ?UL [C 2026-12-13]
     ld (CURLINE),hl
     ld hl,$0000
     ld (GTARG),hl
@@ -747,8 +748,8 @@ do_print:
     or a
     jr nz,pr_sval
     call prf                 ; MS-style: 1=1 prints -1 [10C-4b]
-    ld a,' '                 ; MS prints a number with a trailing space
-    call putcb               ; (STR$ does not: prf alone) [C 2026-12-12]
+                             ; [C 2026-12-13] no trailing space: the
+                             ; S2 oracle prints PRINT 5;-3 as " 5-3"
     jr pr_sep
 pr_sval:
     ld hl,(SPTR)
@@ -787,8 +788,10 @@ pr_next:
     jp z,es_next
     jp do_print
 pr_zone:                     ; spaces to the next multiple of 14; past
-    ld a,($3881)             ; the last zone (col >= 28) a newline
-    cp 28
+    ld a,($3881)             ; the last zone a newline.  The S2 oracle
+    cp 14                    ; has two zones (cols 0 and 14) on its 38-
+                             ; column line: PRINT "A","B","C" puts C on
+                             ; the next line [C 2026-12-13, gate 2]
     jp nc,NEWLINE
 pz_l:
     ld a,' '
@@ -886,8 +889,10 @@ gt_target:             ; line number -> (GTARG); ends the line [10C-4d]
     ld (GTARG),hl
     call curch
     or a
-    jp nz,b_err              ; target parse ends the line
-    ret
+    ret z                    ; target ends the line
+    cp ':'                   ; [C 2026-12-13] or the statement: MS
+    ret z                    ; GOSUB 100:END returns to the ':' (S2
+    jp b_err                 ; oracle); GOTO's tail is simply dead
 
 ; GOTO number: sets the pending target; ends the line
 x_goto_body:
@@ -930,11 +935,11 @@ x_return_body:
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err               ; RETURN without GOSUB
+    jp z,b_rg                ; RETURN without GOSUB: ?RG
     call csdown
     ld a,(hl)
     cp $ff
-    jp nz,b_err              ; top frame is a FOR frame
+    jp nz,b_rg               ; top frame is a FOR frame: ?RG
     ld (CSPTR),hl            ; pop
     inc hl
     inc hl
@@ -1061,7 +1066,7 @@ find_data:
     or a
     sbc hl,de               ; carry: candidate+4 fits before PTOP
     pop hl
-    jp nc,b_err
+    jp nc,b_od               ; no DATA left: ?OD [C 2026-12-13]
     push hl                  ; candidate stays on the stack
     ld de,kws_data
     ld b,$04
@@ -1396,7 +1401,7 @@ xn_have:
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err              ; no frames at all
+    jp z,b_nf               ; no frames at all: ?NF
     call csdown
     jr xn_scan
 xn_novar:
@@ -1404,7 +1409,7 @@ xn_novar:
     ld de,CSBASE
     or a
     sbc hl,de
-    jp z,b_err              ; NEXT without FOR
+    jp z,b_nf               ; NEXT without FOR: ?NF
     call csdown
     ld a,(hl)
     ld (VARID),a            ; default: the innermost loop's var
@@ -1422,7 +1427,7 @@ xn_scan:
     or a
     sbc hl,de
     pop hl
-    jp c,b_err              ; no matching frame
+    jp c,b_nf               ; no matching frame: ?NF
     ld de,FRAMESZ
     or a
     sbc hl,de
@@ -1861,11 +1866,11 @@ ar_elem:                ; HL = index, VARID set -> HL = &element (1-D) [10C-4e4/
     jr nz,ae_cmp
     ld a,l
     cp c
-    jp nc,b_err           ; index >= count
+    jp nc,b_bs            ; index >= count: ?BS
     jr ae_in
 ae_cmp:
     jr c,ae_in            ; index < count
-    jp b_err
+    jp b_bs
 ae_in:
     add hl,hl             ; HL = index*4
     add hl,hl
@@ -1932,12 +1937,12 @@ ars_have:
     ld hl,(FTMP)          ; HL = j
     or a
     sbc hl,de
-    jp nc,b_err           ; j >= cols
+    jp nc,b_bs            ; j >= cols: ?BS
     pop hl                ; HL = i
     push hl               ; sbc below clobbers HL: keep i for the loop
     or a
     sbc hl,bc
-    jp nc,b_err           ; i >= count (hence i >= rows too)
+    jp nc,b_bs            ; i >= count (hence i >= rows too)
     pop hl                ; HL = i again
     ; HL = i*cols by repeated addition; i < count <= pool/4 so the
     ; loop is short and the product cannot overflow 16 bits
@@ -3860,6 +3865,7 @@ f_num:                      ; literal [digits][. digits] -> FACC
     ld (FPRN+4),a
     ld (FPRN+5),a
     ld (FPRN+6),a
+    ld (FPRN+7),a          ; decimal exponent (E part) [C 2026-12-13]
 f_num_entry:               ; [10C-4f] a leading '-' negates the result
     call csd               ; (VAL); expression literals never reach
     cp '-'                 ; f_num on a '-', so this is VAL-only
@@ -3915,21 +3921,112 @@ f_nend:
     ld a,(FPRN+4)
     or a
     jp z,b_err             ; no digits at all
-    ld a,(FPRN+6)
-    or a
+    ; [C 2026-12-13] gate 2: an exponent part E[+|-]digits, as the S2
+    ; oracle reads 1E10 and 1E-5.  An E not followed by a digit is
+    ; left alone (it starts a name).
+    call csd
+    cp 'E'
+    jr nz,f_nsc
+    inc hl
+    ld a,(hl)
+    ld b,$00                ; exponent sign
+    cp '+'
+    jr z,f_ne1
+    cp '-'
+    jr nz,f_ne2
+    inc b
+f_ne1:
+    inc hl
+    ld a,(hl)
+f_ne2:
+    sub '0'
+    jr c,f_nsc
+    cp $0a
+    jr nc,f_nsc
+    ld c,$00                ; exponent value
+f_ne3:
+    ld a,(hl)
+    sub '0'
+    jr c,f_ne4
+    cp $0a
+    jr nc,f_ne4
+    ld d,a
+    ld a,c
+    cp $0d
+    jr nc,f_ne3c            ; past 2 digits' worth: hold (overflows anyway)
+    add a,a
+    ld e,a
+    add a,a
+    add a,a
+    add a,e
+    add a,d
+    ld c,a                  ; C = C*10 + digit
+f_ne3c:
+    inc hl
+    jr f_ne3
+f_ne4:
+    ld (CURPTR),hl
+    ld a,c
+    dec b
+    jr nz,f_ne5
+    cpl
+    inc a                   ; (NEG; asm.py has no NEG)
+f_ne5:
+    ld (FPRN+7),a
+f_nsc:                      ; scale by 10^(E - fraction digits)
+    call f_net
     jp z,fclr               ; numeric literal [10C-4e]
-    ld (FPRN+6),a
-f_n3:
-    ld hl,FACC
-    ld de,FOP
-    call fmov4             ; FOP = value
-    call mv_ca
-    call fdiv               ; FACC = value / 10
-    ld a,(FPRN+6)
-    dec a
-    ld (FPRN+6),a
-    jr nz,f_n3
+    call fsc10
     jp fclr                 ; numeric literal [10C-4e]
+; fsc10 [C 2026-12-13]: FACC *= 10^C (B = 0) or /= 10^C (B = 1), C > 0.
+; 10^C is built exactly (through 10^10) and applied in ONE multiply or
+; divide, so the result is rounded once, not once per digit.
+fsc10:
+    push bc
+    call fpush              ; the value (clobbers BC/DE/HL)
+    ld hl,$0006             ; [ret-of-fpush gone] SP: lo, hi, bc
+    add hl,sp
+    dec hl
+    dec hl
+    ld c,(hl)
+    inc hl
+    ld b,(hl)               ; BC back from under the float
+    push bc
+    ld hl,pf_cone
+    ld de,FACC
+    call fmov4              ; FACC = 1
+    pop bc
+fs_l:                       ; FACC = 10^C; fmul clobbers BC and the
+    push bc                 ; FPRN scratch, so the count rides the stack
+    call mv_co
+    call fmul
+    pop bc
+    dec c
+    jr nz,fs_l
+    ld a,b                  ; direction
+    pop bc                  ; FOP = the pushed value
+    pop de
+    ld (FOP),bc
+    ld (FOP+2),de
+    pop bc                  ; the saved BC
+    or a
+    jp z,fmul               ; value * 10^C
+    jp fdiv                 ; value / 10^C
+f_net:                      ; A = C = |E - digits|, B = 1 if negative;
+    ld a,(FPRN+6)           ; Z when zero
+    ld b,a
+    ld a,(FPRN+7)
+    sub b
+    ld b,$00
+    bit 7,a
+    jr z,f_nt1
+    cpl
+    inc a                   ; (NEG; asm.py has no NEG)
+    inc b
+f_nt1:
+    ld c,a
+    or a
+    ret
 
 ; ---------------------------------------------------------------------------
 ; boolean layers [S/C 2026-11-30, 10C-4b]: MS precedence
@@ -4714,7 +4811,7 @@ fa_sign:
     ld a,(FWRK)
     inc a
     cp $ff
-    jp z,b_err           ; exponent overflow: ?SYNTAX [S]
+    jp z,b_ov            ; exponent overflow: ?OV [C 2026-12-13]
     ld (FWRK),a
 fa_store:
     ld a,d
@@ -5050,12 +5147,12 @@ fm_p1:
 fm_zero:
     jp fzero
 fm_ovf:
-    jp b_err
+    jp b_ov                 ; ?OV [C 2026-12-13]
 
 fdiv:                  ; FACC = FOP / FACC
     ld a,(FACC)
     or a
-    jp z,b_err          ; division by zero: ?SYNTAX [S 2026-11-30]
+    jp z,b_dz           ; division by zero: ?/0 [C 2026-12-13]
     ld a,(FOP)
     or a
     jp z,fd_zero
@@ -5705,179 +5802,163 @@ pf_pos:                         ; MS style: a leading space for positives
     ld a,' '
     call putc_v
 pf_class:
-    call fsave                 ; FTMP = |v|
-    ld hl,pf_c1e8
+    ; [C 2026-12-13] gate 2, MS rules as the S2 oracle prints them:
+    ; scale |v| into [1e5, 1e6), round to six digits, then print fixed
+    ; when the leading digit's power P is -2..5, else d.dddddE+xx.
+    call fpush                 ; |v| kept: the loops below only find k
+    xor a
+    ld (FPRN+7),a              ; scale count k (signed)
+pf_up:                         ; v < 1e5: v *= 10, k--
+    call fsave
+    ld hl,pf_c1e5
     ld de,FOP
     call fmov4
-    call fcmp                  ; 1e8 vs v: C|Z iff v >= 1e8
-    jp c,pf_eform
-    jp z,pf_eform
-    ld hl,pf_c001
-    ld de,FOP
-    call fmov4
-    call fcmp                  ; 0.01 vs v: C|Z iff v >= 0.01
-    jr c,pf_fixed
-    jr z,pf_fixed
-    jp pf_eform
-pf_fixed:
-    call fload                 ; FACC = |v|
-    xor a
-    ld (FPRN+6),a
-    call ft32                  ; DE:HL = integer part
-    ld a,d
-    or e
-    or h
-    or l
-    jr z,pf_frac_only
-    ld a,l
-    ld (FWRK),a
-    ld a,h
-    ld (FWRK+1),a
-    ld a,e
-    ld (FWRK+2),a
-    ld a,d
-    ld (FWRK+3),a
-    call pf_int
-    call fl32                  ; FACC = integer part as a float
-    call mv_to
-    call fsub                  ; FACC = v - int = fraction
-    ld a,(FPRN+6)
-    cp $06
-    jp nc,pf_done              ; six significant digits used up
-    ld e,a
-    ld a,$06
-    sub e
-    ld b,a                     ; fraction digit budget
-    call pf_frac
-pf_done:
-    ret
-pf_frac_only:
-    ld b,$06
-    call pf_frac
-    ret
-
-; pf_frac: B = digit budget, FACC = f; digits land in FPRN.  The
-; count and budget live in TMPFR/TMPFR+1 (find/store scratch,
-; PRINT) because ft16, fl16, fadd and fmul all clobber BC.
-; [C 2026-11-30]
-pf_frac:
-    xor a
-    ld (TMPFR),a               ; digits produced
-    ld a,b
-    ld (TMPFR+1),a             ; budget
-pf_fr1:
+    call fcmp                  ; C|Z iff v >= 1e5
+    jr c,pf_dn0
+    jr z,pf_dn0
+    call fload
     call mv_co
-    call fmul                  ; FACC = f * 10
-    call fsave                 ; FTMP = f * 10
-    call ft16                  ; HL = digit
-    push hl
-    call fl16                  ; FACC = digit as a float
+    call fmul
+    ld hl,FPRN+7
+    dec (hl)
+    jr pf_up
+pf_dn0:
+    call fload
+pf_dn:                         ; v >= 1e6: v /= 10, k++
+    call fsave
+    ld hl,pf_c1e6
+    ld de,FOP
+    call fmov4
+    call fcmp                  ; C|Z iff v >= 1e6
+    jr c,pf_dv
+    jr nz,pf_rnd
+pf_dv:
     call mv_to
-    call fsub                  ; FACC = f*10 - digit
-    pop hl
-    ld a,l
-    add a,'0'
-    ld (TMPCUR),a              ; digit char stash (idle store scratch)
-    ld a,(TMPFR)
-    ld e,a
+    call mv_ca
+    call fdiv                  ; FACC = v / 10
+    ld hl,FPRN+7
+    inc (hl)
+    jr pf_dn
+pf_rnd:                        ; FACC = |v| * 10^-k in ONE rounding
+    pop bc                     ; (fsc10); repeated *10 drifted by up
+    pop de                     ; to half a unit at the sixth digit
+    ld (FACC),bc               ; (RND's .595428 printed .595429)
+    ld (FACC+2),de
+    ld a,(FPRN+7)
+    or a
+    jr z,pf_r1
+    ld b,$01                   ; k > 0: divide by 10^k
+    ld c,a
+    bit 7,a
+    jr z,pf_r0
+    cpl
     inc a
-    ld (TMPFR),a               ; count++
-    ld d,$00
-    ld hl,FPRN
-    add hl,de
-    ld a,(TMPCUR)
-    ld (hl),a
-    ld a,(TMPFR)
-    ld e,a
-    ld a,(TMPFR+1)
-    cp e
-    jr z,pf_fr_trim            ; budget spent
-    jr c,pf_fr_trim
-    ld a,(FACC)
-    or a
-    jp z,pf_fr_trim            ; exact: remainder zero
-    jp pf_fr1
-pf_fr_trim:
-    ld a,(TMPFR)
-    or a
-    ret z
+    ld c,a
+    dec b                      ; k < 0: multiply by 10^-k
+pf_r0:
+    call fsc10
+pf_r1:
+    ld hl,pf_chalf
+    ld de,FOP
+    call fmov4
+    call fadd                  ; v + 0.5
+    call ft32                  ; DE:HL = six-digit mantissa
+    ld a,e
+    cp $0f
+    jr c,pf_six                ; < $0F0000
+    jr nz,pf_carry
+    ld a,h
+    cp $42
+    jr c,pf_six
+    jr nz,pf_carry
+    ld a,l
+    cp $40
+    jr c,pf_six
+pf_carry:                      ; rounded up to 1000000: 100000, k++
+    ld hl,FPRN+7
+    inc (hl)
+    ld de,$0001
+    ld hl,$86a0
+pf_six:
+    ld a,$06
+pf_dg:                         ; six digits into FPRN+0..5
+    push af
+    call pf_udiv10             ; A = remainder (clobbers BC)
+    add a,'0'
     ld b,a
-pf_fr2:
-    dec b
-    ld d,$00
-    ld e,b
+    pop af
+    dec a
+    push de
+    push hl
     ld hl,FPRN
+    ld e,a
+    ld d,$00
+    add hl,de
+    ld (hl),b
+    pop hl
+    pop de
+    or a
+    jr nz,pf_dg
+    ld a,$06                   ; n = significant digits (trailing zeros
+pf_tz:                         ; dropped, at least one)
+    ld (FPRN+6),a
+    cp $01
+    jr z,pf_fmt
+    ld hl,FPRN-1
+    ld e,a
+    ld d,$00
     add hl,de
     ld a,(hl)
     cp '0'
-    jr nz,pf_fr_print
-    ld a,b
-    or a
-    ret z                     ; all zeros: no decimal point
-    jr pf_fr2
-pf_fr_print:
+    jr nz,pf_fmt
+    ld a,(FPRN+6)
+    dec a
+    jr pf_tz
+pf_fmt:
+    ld a,(FPRN+7)
+    add a,$05
+    ld (FPRN+7),a              ; P = power of the leading digit
+    add a,$02
+    cp $08
+    jr nc,pf_eform             ; outside -2..5: E form
+    ld a,(FPRN+7)
+    bit 7,a
+    jr nz,pf_fxneg
+    ld c,$00                   ; P >= 0: integer digits 0..P
+pf_fx1:
+    call pf_dig
+    ld a,(FPRN+7)
+    cp c
+    jr z,pf_fx2
+    inc c
+    jr pf_fx1
+pf_fx2:
+    inc c
+    ld a,(FPRN+6)
+    dec a
+    cp c
+    ret c                      ; no fraction digits
     ld a,'.'
     call putcb
-    ld c,$00
-pf_fr3:
-    ld d,$00
-    ld e,c
-    ld hl,FPRN
-    add hl,de
-    ld a,(hl)
+    jr pf_tl
+pf_fxneg:                      ; P = -1 or -2: .d or .0d
+    ld a,'.'
     call putcb
-    ld a,c
-    cp b
-    jr z,pf_fr4
-    inc c
-    jr pf_fr3
-pf_fr4:
-    ret
-
-; pf_int: DE:HL = unsigned integer part (nonzero); prints decimal
-; digits without leading zeros; the digit count lands in (FPRN+6)
-pf_int:
-    ld c,$00
-pf_in1:
-    push bc
-    call pf_udiv10
-    pop bc
-    add a,'0'
-    push af
-    inc c
-    ld a,d
-    or e
-    or h
-    or l
-    jr nz,pf_in1
-    ld b,$00                   ; started flag
-pf_in2:
-    pop af                     ; A = digit char
-    dec c
-    push af
-    cp '0'
-    jr nz,pf_in3
-    ld a,b
-    or a
-    jr nz,pf_in3
-    ld a,c
-    or a
-    jr z,pf_in3                ; last digit prints even if zero
-    pop af                     ; discard the suppressed zero
-    jr pf_in4
-pf_in3:
-    pop af
-    call putcb
-    ld b,$01
-    ld a,(FPRN+6)
+    ld a,(FPRN+7)
     inc a
-    ld (FPRN+6),a
-pf_in4:
-    ld a,c
-    or a
-    jr nz,pf_in2
-    ret
-
+    jr z,pf_fn1
+    ld a,'0'
+    call putcb
+pf_fn1:
+    ld c,$00
+pf_tl:                         ; digits C..n-1
+    ld a,(FPRN+6)
+    dec a
+    cp c
+    ret c
+    call pf_dig
+    inc c
+    jr pf_tl
 ; pf_udiv10: DE:HL / 10 -> DE:HL, remainder in A (clobbers BC)
 pf_udiv10:
     ld b,$20
@@ -5910,53 +5991,24 @@ pf_ud2:
     ld a,c
     ret
 
+pf_dig:                        ; print digit C (keeps C)
+    ld hl,FPRN
+    ld e,c
+    ld d,$00
+    add hl,de
+    ld a,(hl)
+    jp putcb
 pf_eform:
-    call fload                 ; FACC = |v|
-    xor a
-    ld (FPRN+7),a              ; decimal exponent (fmul/fdiv clobber C,
-                               ; so it lives in RAM; FPRN+7 is the E-tail
-                               ; scratch and pf_frac's TMPCUR stash is
-                               ; separate) [C 2026-11-30]
-pf_e1:
-    call fsave                 ; FTMP = v
-    call mv_co
-    call fcmp                  ; 10 vs v
-    jr c,pf_e2
-    jr z,pf_e2
-    call fload
-    ld hl,pf_cone
-    ld de,FOP
-    call fmov4
-    call fcmp                  ; 1 vs v
-    jp c,pf_e3
-    jp z,pf_e3
-    call mv_co
-    call fmul
-    ld hl,FPRN+7
-    dec (hl)
-    jp pf_e1
-pf_e2:                         ; v >= 10: v /= 10, exp++
-    call mv_to
-    call mv_ca
-    call fdiv
-    ld hl,FPRN+7
-    inc (hl)
-    jp pf_e1
-pf_e3:                         ; v in [1,10), FACC = v
-    call fsave                 ; FTMP = v (first: fsave clobbers HL,
-                               ; which ft16's digit must survive into
-                               ; fl16) [C 2026-11-30]
-    call ft16                  ; HL = first digit (1..9)
-    push hl
-    call fl16                  ; FACC = digit
-    call mv_to
-    call fsub                  ; FACC = fraction
-    pop hl
-    ld a,l
-    add a,'0'
-    call putc_v
-    ld b,$05
-    call pf_frac
+    ld c,$00
+    call pf_dig
+    ld c,$01
+    ld a,(FPRN+6)
+    cp $02
+    jr c,pf_etail
+    ld a,'.'
+    call putcb
+    call pf_tl
+pf_etail:
     ld a,'E'
     call putc_v
     ld a,(FPRN+7)
@@ -5997,10 +6049,12 @@ pf_cten:                       ; 10.0
     db $84,$00,$00,$20
 pf_cone:                       ; 1.0
     db $81,$00,$00,$00
-pf_c1e8:                       ; 1e8
-    db $9b,$20,$bc,$3e
-pf_c001:                       ; 0.01
-    db $7a,$0a,$d7,$23
+pf_c1e5:                       ; 1e5 [C 2026-12-13]
+    db $91,$00,$50,$43
+pf_c1e6:                       ; 1e6
+    db $94,$00,$24,$74
+pf_chalf:                      ; 0.5
+    db $80,$00,$00,$00
 
 ; ---------------------------------------------------------------------------
 ; program store: [link w][line# w][body NUL] records at PROG
@@ -6293,7 +6347,7 @@ sl_term:
     add hl,de
     ld (PTOP),hl
     call relink
-    call clr_vars          ; program text changed: vars invalid [10C-4a]
+    call cv_ins            ; program text changed: vars invalid [10C-4a]
     ret
 sl_delete:
     ld hl,(TMPFR)
@@ -6334,7 +6388,7 @@ sld2_noshift:
     sbc hl,de
     ld (PTOP),hl
     call relink
-    call clr_vars          ; program text changed: vars invalid [10C-4a]
+    call cv_ins            ; program text changed: vars invalid [10C-4a]
     ret
 
 ; ---------------------------------------------------------------------------
@@ -6483,6 +6537,39 @@ cst1:
     ld (GTARG),hl             ; csv_tok counted into GTARG; a nonzero
     jp es_next                ; value would look like a pending GOTO to
                               ; el_stmt and fire a stray ?SYNTAX [C]
+
+; bk_hunt [C 2026-12-13, gate 1]: a sync hunt that aligns on cells.
+; The monitor's hunt_sync reads whole 11-cell frames from wherever the
+; reader happens to start and never slips a cell, so a tape whose
+; first sync it meets mid-frame (the real ROM's CSAVE output, after
+; the CLOAD line is typed while the leader runs) stays misaligned.
+; Here: in an $FF run the only 0 cells are start bits, so wait for a 0
+; cell, then require 8 data + 2 stop 1-cells; six such frames, then
+; consume the rest of the run through the $00 terminator.
+bk_hunt:
+bh_restart:
+    ld c,$06
+bh_wait0:
+    push bc
+    call READBIT
+    pop bc
+    or a
+    jr nz,bh_wait0
+    ld b,$0a
+bh_ones:
+    push bc
+    call READBIT
+    pop bc
+    or a
+    jr z,bh_restart
+    djnz bh_ones
+    dec c
+    jr nz,bh_wait0
+bh_tail:
+    call rbyte
+    cp $ff
+    jr z,bh_tail
+    ret
 
 ; tw_byte / tw_sync: the monitor's wbyte / wr_sync, then drop the tape
 ; line to level 0 until the next byte.  The cassette input inverts, so
@@ -6887,7 +6974,7 @@ x_cload:
     push hl                  ; cl_detok reuses CURPTR as its insert body
     jp cl_try                ; pointer: restore before es_next [C 2026-11-30]
 cl_try:
-    call hunt_sync
+    call bk_hunt
     ld hl,TAPENM
     ld b,$06
 cln_loop:
@@ -6914,91 +7001,100 @@ cln_padok:
     inc hl
     djnz cln_loop
 cl_matched:
-    call hunt_sync           ; second sync between name and data
-    ld c,$00                 ; consecutive-$00 run counter
-cl_rec:
-    call rbyte               ; link lo (ignored)
-    call clc
-    jp z,cl_done
-    call rbyte               ; link hi
-    call clc
-    jp z,cl_done
-    call rbyte               ; line lo
-    call clc
-    jp z,cl_done
-    ld a,e
-    ld (TMPFR),a
-    call rbyte               ; line hi
-    call clc
-    jp z,cl_done
-    ld a,e
-    ld hl,TMPFR
-    inc hl
-    ld (hl),a
-    ; stage the RAW tokenized body above PTOP first: the detokenizer's
-    ; RTAB walk can exceed one tape bit cell, which slips rbyte's start
-    ; bit (observed on tokens late in the table, 2026-11-30).  Staging
-    ; keeps the tape loop down to rbyte + clc + a store; all expansion
-    ; then runs from RAM with the tape paused mid-byte.  [C 2026-11-30]
+    call bk_hunt           ; second sync between name and data
+    ; Two-phase load [C 2026-12-13, gate 1].  A real S2 CSAVE writes
+    ; the record stream with no idle between records, so detoking and
+    ; inserting a record while the tape runs slips the reader's bit
+    ; phase (our own CSAVE hides this with tpause; the oracle's tape
+    ; does not).  Phase 1 buffers the raw stream, phase 2 expands it
+    ; from RAM with the tape no longer needed.
     ld hl,(PTOP)
-    ld (GTARG),hl           ; stage cursor (detok cursor afterwards)
-    ld hl,(PTOP)
-    ld de,$003f
+    ld de,$0080
     add hl,de
-    ld (TMPCUR),hl          ; stage limit = PTOP + 63
-cl_stage:
-    call rbyte
-    call clc
-    jp z,cl_done
-    ld a,e
-    or a
-    jr z,cl_stage0          ; zero: terminator or end-gap continuation
-    ld hl,(GTARG)
+    ld (CLRP),hl             ; buffer write cursor, above the windows
+    ld c,$00                 ; consecutive-$00 run counter
+cl_buf:
+    call rbyte               ; A = E = tape byte
+    ld hl,(CLRP)
     ld (hl),a
     inc hl
-    ld (GTARG),hl
-    ld de,(TMPCUR)
-    or a
-    sbc hl,de
-    jr c,cl_stage
-    jp b_err                ; raw body over 63 bytes: malformed
-cl_stage0:
-    ld hl,(GTARG)
-    ld (hl),$00              ; terminate the stage: the zero itself is
-    ld a,c                   ; not staged, and stale nonzero bytes from
-    cp $02                   ; earlier detok windows follow the body
-    jr c,cl_chk             ; c==1: first zero after a body = terminator
-    jp cl_rec               ; c>=2: end-gap run.  Nothing was staged, so
-                             ; detoking here would read RAM at PTOP as an
-                             ; empty-body record, and its O(store) insert,
-                             ; with no tape idle to hide behind, would
-                             ; stall the reader mid-gap and shift its bit
-                             ; phase.  Count and keep reading.  [C 2026-11-30]
-cl_chk:
-    ; a real record is about to be detokenized and inserted: the
-    ; stage and detok windows must stay below the CLOAD reader's
-    ; stack floor (see LOADTOP).  PROGEND alone is not a safe limit
-    ; on this path.  [C 2026-11-30]
-    ld hl,(PTOP)
+    ld (CLRP),hl
+    call clc
+    jr z,cl_bufend           ; 10 x $00: end of the file
     ld de,LOADTOP
     or a
     sbc hl,de
-    jp c,cl_detok           ; PTOP < LOADTOP: windows stay clear of SP
-    jp b_om                 ; store would collide with the reader stack
+    jr c,cl_buf
+    jp cl_om                 ; stream larger than free RAM
+cl_bufend:
+    ; slide the buffer up so it ends at LOADTOP: the store then grows
+    ; from below towards records it has already consumed.
+    ld hl,(PTOP)
+    ld de,$0080
+    add hl,de
+    ex de,hl                 ; DE = buffer start
+    ld hl,(CLRP)
+    or a
+    sbc hl,de                ; HL = buffer length
+    ld b,h
+    ld c,l
+    ld hl,LOADTOP
+    or a
+    sbc hl,bc
+    push hl                  ; new buffer start
+    ld hl,(CLRP)
+    dec hl                   ; source end
+    ld de,LOADTOP-1          ; destination end (above the source)
+    lddr
+    pop hl
+    ld (CLRP),hl             ; record read cursor
+cl_rec:
+    ld hl,(CLRP)
+    ld e,(hl)                ; link lo
+    inc hl
+    ld a,(hl)                ; link hi
+    inc hl
+    or e
+    jp z,cl_done             ; link $0000: end of program
+    ld e,(hl)
+    inc hl
+    ld d,(hl)                ; line number
+    inc hl
+    ld (TMPFR),de
+    ld (GTARG),hl            ; body (zero-terminated, in the buffer)
+    ; the detok window [PTOP+$40, PTOP+$7F] and the insert itself must
+    ; stay below the unread records
+    ld de,(PTOP)
+    ld a,e
+    add a,$80
+    ld e,a
+    jr nc,clr1
+    inc d
+clr1:
+    or a
+    sbc hl,de
+    jp c,cl_om               ; store has reached the unread records
+    ld hl,(GTARG)            ; raw body over 63 bytes: malformed
+    ld b,$40                 ; (the detok window holds one record)
+clr2:
+    ld a,(hl)
+    or a
+    jr z,cl_detok
+    inc hl
+    djnz clr2
+    call clr_vars
+    jp b_err
 cl_detok:
-    ; expand the staged body above PTOP, NOT into LBUF: LBUF is the
+    ; expand the buffered body above PTOP, NOT into LBUF: LBUF is the
     ; input line the command came from, and detoking over it would
-    ; destroy the text es_next still has to check.  The stage is
-    ; [PTOP, PTOP+$3F]; the ASCII expansion goes to [PTOP+$40,
-    ; PTOP+$7F].  Both sit above PTOP, so sl_ins's LDDR/LIR never
-    ; touches them.  [C 2026-11-30]
+    ; destroy the text es_next still has to check.  The ASCII expansion
+    ; goes to [PTOP+$40, PTOP+$7F], above PTOP, so sl_ins's LDDR/LDIR
+    ; never touches it.  [C 2026-11-30, buffered 2026-12-13]
     ld hl,(PTOP)
     ld de,$0040
     add hl,de
     ld (WRPTR),hl
     ld b,$00                 ; quote flag
-    ld hl,(PTOP)
-    ld (GTARG),hl
 cl_dloop:
     ld hl,(GTARG)
     ld a,(hl)
@@ -7097,8 +7193,9 @@ cl_dadv:
     ld (GTARG),hl
     jp cl_dloop
 cl_bend:
-    ld a,c                   ; keep the zero-run counter across insert
-    ld (VARID),a
+    ld hl,(GTARG)
+    inc hl
+    ld (CLRP),hl             ; next record follows the terminator
     ld hl,(WRPTR)
     ld (hl),$00
     ld de,(PTOP)
@@ -7125,10 +7222,12 @@ cb1:
     push bc                  ; body length on top (sl_ins contract)
     jp sl_ins
 cl_ret:
-    ld a,(VARID)
-    ld c,a
     jp cl_rec
+cl_om:
+    call clr_vars            ; inserts skipped it: leave a valid table
+    jp b_om
 cl_done:
+    call clr_vars            ; inserts skip it while LOADFL is set
     ld hl,b_found
     call PRSTR
     ld hl,TAPENM
@@ -7276,6 +7375,10 @@ kw_no:
     or a
     ret
 
+cv_ins:                       ; after an insert: a CLOAD in flight keeps
+    ld a,(LOADFL)            ; its buffered records above PTOP intact and
+    or a                     ; clears once at cl_done [C 2026-12-13]
+    ret nz
 clr_vars:
     ld hl,(PTOP)            ; the var table is PTOP..PTOP+VARSZ [10C-4a]
     ld (hl),$00
@@ -7305,9 +7408,33 @@ b_err:                       ; reached by call/jp/jr alike; SP unwinds
     ld hl,b_errmsg
     jr b_err_p
 b_om:                        ; ?OM: store or control-stack overflow
+    ld hl,b_ommsg
+    jr b_errx
+; [C 2026-12-13] gate 2: the S2 oracle names these errors; the codes
+; are Microsoft's two-letter ones (?SN is everything else)
+b_ul:
+    ld hl,b_ulmsg            ; GOTO/GOSUB/THEN to a missing line
+    jr b_errx
+b_dz:
+    ld hl,b_dzmsg            ; division by zero
+    jr b_errx
+b_bs:
+    ld hl,b_bsmsg            ; subscript out of range
+    jr b_errx
+b_rg:
+    ld hl,b_rgmsg            ; RETURN without GOSUB
+    jr b_errx
+b_nf:
+    ld hl,b_nfmsg            ; NEXT without FOR
+    jr b_errx
+b_od:
+    ld hl,b_odmsg            ; READ past the last DATA
+    jr b_errx
+b_ov:
+    ld hl,b_ovmsg            ; float overflow
+b_errx:
     xor a
     ld (LOADFL),a
-    ld hl,b_ommsg
 b_err_p:
     push hl                 ; [C 2026-12-12] MS shape: the message
     ld a,($3881)            ; starts on a fresh line and names the
@@ -7347,9 +7474,23 @@ b_byemsg:
     db "BYE"
     db $0d,$0a,$00
 b_errmsg:
-    db "?SYNTAX",$00
+    db "?SN ERROR",$00       ; [C 2026-12-13] MS form, as the S2 oracle
 b_ommsg:
-    db "?OM",$00
+    db "?OM ERROR",$00
+b_ulmsg:
+    db "?UL ERROR",$00
+b_dzmsg:
+    db "?/0 ERROR",$00
+b_bsmsg:
+    db "?BS ERROR",$00
+b_rgmsg:
+    db "?RG ERROR",$00
+b_nfmsg:
+    db "?NF ERROR",$00
+b_odmsg:
+    db "?OD ERROR",$00
+b_ovmsg:
+    db "?OV ERROR",$00
 b_inmsg:
     db " IN ",$00
 b_found:

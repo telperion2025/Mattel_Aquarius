@@ -82,7 +82,7 @@ class ReplCase(unittest.TestCase):
                       "%r did not print %r (got %r)" % (line, expected, toks))
 
     def assertAssigns(self, line):
-        bad = [r for r in self.output_tokens(line) if "?SYNTAX" in r]
+        bad = [r for r in self.output_tokens(line) if "?SN ERROR" in r]
         self.assertEqual([], bad, "assignment %r errored" % line)
 
     # tests ---------------------------------------------------------------
@@ -125,7 +125,7 @@ class ReplCase(unittest.TestCase):
         self.assertAssigns("B=5")
         self.assertPrints("PRINT B", "5")
         # PRIT is neither keyword nor valid assignment
-        self.assertPrints("PRIT 1", "?SYNTAX")
+        self.assertPrints("PRIT 1", "?SN")
 
     def test_07_strings_and_separators(self):
         self.assertPrints('PRINT "HI"', "HI")
@@ -136,9 +136,9 @@ class ReplCase(unittest.TestCase):
         self.assertPrints('PRINT "A";"B"', "AB")    # trailing separator
 
     def test_08_error_recovery(self):
-        self.assertPrints("X=1/0", "?SYNTAX")
+        self.assertPrints("X=1/0", "?/0")
         self.assertPrints("PRINT 2+2", "4")          # REPL accepts next line
-        self.assertPrints("PRINT (2+3", "?SYNTAX")   # unbalanced paren
+        self.assertPrints("PRINT (2+3", "?SN")   # unbalanced paren
         self.assertPrints("PRINT 2+2", "4")
 
     def test_09_bye_returns_to_monitor(self):

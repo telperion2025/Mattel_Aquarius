@@ -80,7 +80,7 @@ class SketchBox(unittest.TestCase):
         for r in range(3, 7):
             self.assertEqual(rows[r], " *" + " " * 36 + "*")
         self.assertEqual(rows[7], " " + "*" * 38)
-        self.assertEqual(rows[10], "BORDER 42  DOTS 40")
+        self.assertEqual(rows[10], "BORDER 42 DOTS 40")
         self.assertEqual(rows[11], "]")
         # PSET(20..59, 60): the top band of row 20, cells 10..29, both
         # pixels lit -> mosaic $A3

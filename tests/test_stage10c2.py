@@ -146,25 +146,25 @@ class ProgramCase(unittest.TestCase):
         self.assertEqual(self.command_output("RUN", settle=3000),
                          # [10C-4a] numbers print MS-style with a
                          # leading space, so I;J reads "1 1" now
-                         ["1  1", "1  2", "2  1", "2  2"])  # [C 2026-12-12] MS trailing space after numbers
+                         ["1 1", "1 2", "2 1", "2 2"])
 
     # errors ------------------------------------------------------------------
     def test_14_next_without_for(self):
         self.program(['10 PRINT 1', '20 NEXT'])
         out = self.command_output("RUN")
-        self.assertIn("?SYNTAX IN 20", out)  # [C 2026-12-12] errors name the line
+        self.assertIn("?NF ERROR IN 20", out)  # [C 2026-12-12] errors name the line
 
     def test_15_goto_missing_target(self):
         self.program(['10 GOTO 50'])
         out = self.command_output("RUN")
-        self.assertIn("?SYNTAX IN 10", out)  # [C 2026-12-12] errors name the line
+        self.assertIn("?UL ERROR IN 10", out)  # [C 2026-12-12] errors name the line
         # the program is kept: LIST still works after the error
         self.assertEqual(self.command_output("LIST"), ["10 GOTO 50"])
 
     def test_16_error_recovery_in_run(self):
         self.program(['10 PRINT 1+', '20 PRINT 2'])
         out = self.command_output("RUN")
-        self.assertIn("?SYNTAX IN 10", out)  # [C 2026-12-12] errors name the line
+        self.assertIn("?SN ERROR IN 10", out)  # [C 2026-12-12] errors name the line
         # next command still works
         self.assertEqual(self.command_output("PRINT 7"), ["7"])
 

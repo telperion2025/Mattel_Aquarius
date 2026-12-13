@@ -193,7 +193,7 @@ class InkeyCase(unittest.TestCase):
         enter(self.m, "PRINT INKEY$(1)")
         self.assertIn(" 1", text(self.m))
         enter(self.m, "A$=INKEY$(1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
 
 if __name__ == "__main__":

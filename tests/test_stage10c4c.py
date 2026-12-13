@@ -5,7 +5,7 @@ length-based kw matcher, f_num digit loop) that made room for them.
 Flow semantics pinned here [C 2026-11-30]:
   * GOSUB pushes a 16-byte frame [tag $FF][pad][line w][cursor w]
     on the shared control stack (CSBASE..CSLIMIT, FRAMESZ), ceiling
-    ?OM; RETURN requires the top frame to be a GOSUB frame (?SYNTAX
+    ?OM; RETURN requires the top frame to be a GOSUB frame (?SN ERROR
     otherwise) and resumes the caller line at es_top.
   * END/STOP clear CURLINE/GTARG: the run loop stops after the
     statement; STOP prints "BREAK IN " + prnum(line) first.  Direct
@@ -13,7 +13,7 @@ Flow semantics pinned here [C 2026-11-30]:
   * CLEAR clears the variable table only (program text and control
     stack are untouched).
   * POKE addr,val stores a 0..255 value; PEEK(addr) reads a full
-    16-bit address (ft16u: 0..65535, ?SYNTAX outside).
+    16-bit address (ft16u: 0..65535, ?SN ERROR outside).
   * test_17 pins the machine tokenizer against the Python model in
     synth/tokens.py over the full token set: the stored record body
     must equal tokenize_body(sample) byte for byte.
@@ -114,17 +114,17 @@ class FlowCase(unittest.TestCase):
         self.program(["10 GOSUB 100",
                       "100 PRINT \"P\"", "110 GOSUB 100"])
         self.assertEqual(self.command_output("RUN", settle=1200),
-                         ["P", "P", "P", "P", "P", "P", "?OM IN 110"])  # [C 2026-12-12] errors name the line
+                         ["P", "P", "P", "P", "P", "P", "?OM ERROR IN 110"])  # [C 2026-12-12] errors name the line
 
     def test_04_return_without_gosub(self):
         self.program(["10 RETURN"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 10"])  # [C 2026-12-12] errors name the line
+        self.assertEqual(self.command_output("RUN"), ["?RG ERROR IN 10"])  # [C 2026-12-12] errors name the line
 
     def test_05_return_with_for_top(self):
         # the top frame is a FOR frame, not a GOSUB frame
         self.program(["10 FOR I=1 TO 3", "20 RETURN", "30 NEXT",
                       "40 END"])
-        self.assertEqual(self.command_output("RUN"), ["?SYNTAX IN 20"])  # [C 2026-12-12] errors name the line
+        self.assertEqual(self.command_output("RUN"), ["?RG ERROR IN 20"])  # [C 2026-12-12] errors name the line
 
     def test_06_goto_leaves_frames(self):
         # GOTO unwinds nothing: the GOSUB frame pushed at line 10 stays
@@ -192,11 +192,11 @@ class FlowCase(unittest.TestCase):
 
     def test_16_poke_bounds(self):
         self.assertEqual(self.command_output("POKE 12345,256"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
         self.assertEqual(self.command_output("POKE 12345,-1"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
         self.assertEqual(self.command_output("PRINT PEEK(65536)"),
-                         ["?SYNTAX"])
+                         ["?SN ERROR"])
         out = self.command_output("PRINT PEEK(65535)")
         self.assertEqual(len(out), 1)
         self.assertTrue(0 <= int(out[0]) <= 255)

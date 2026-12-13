@@ -85,3 +85,8 @@ ce1994af635a2c51f316fa2bf5502c0d  decoded/roms/synth2.u5
 46bbfe02cdc5ffa5acc58ea49abe9878  decoded/roms/synth24.u2
 # [C 2026-12-12] string arrays, DIM lists, auto-DIM, ar_dptr spacing fix
 e335ce5085c06aa25acc873ed8774f43  decoded/roms/synth24.u2
+# [C 2026-12-13] release gates 1 and 2 against the S2 oracle: two-phase
+# CLOAD, cell-aligned sync hunt, PRINT number format and E literals,
+# two comma zones, MS error codes; merged with the tw_byte CSAVE change
+# (PR #2).  Monitor synth.u2 and chargen synth2.u5 unchanged.
+808cb202d358b2ac4a317f93a592c27f  decoded/roms/synth24.u2

@@ -34,7 +34,9 @@ CONTRACT_LABELS = ("putc", "prstr", "newline", "getkey",
                    # so these float; only their existence is validated.
                    "wbyte", "rbyte", "wr_sync", "hunt_sync",
                    # [C 2026-12-12] PRINT CHR$(11) clears the screen
-                   "cls")
+                   "cls",
+                   # [C 2026-12-13] the bank's cell-aligned sync hunt
+                   "readbit")
 CONTRACT_PINS = {"putc": 0x028b, "prstr": 0x0316, "newline": 0x0306}
 INJECT_MARKER = ("; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected "
                  "above this line by")

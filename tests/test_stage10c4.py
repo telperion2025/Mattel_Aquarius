@@ -104,7 +104,7 @@ class FloatCase(unittest.TestCase):
         # MS style: a printed number carries a leading space, so
         # adjacent numbers separate themselves [10C-4a]
         toks = self.command_output("PRINT 1+1;2+2")
-        self.assertEqual(toks, ["2  4"])  # [C 2026-12-12] MS trailing space after numbers
+        self.assertEqual(toks, ["2 4"])
 
     # variables --------------------------------------------------------
     def test_06_variable_reread(self):
@@ -162,6 +162,6 @@ class FloatCase(unittest.TestCase):
     # errors -----------------------------------------------------------
     def test_14_division_by_zero(self):
         self.assertEqual(self.command_output("PRINT 1/0"),
-                         ["?SYNTAX"])
+                         ["?/0 ERROR"])
         # the REPL recovers
         self.assertEqual(self.command_output("PRINT 2+2"), ["4"])

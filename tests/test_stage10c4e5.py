@@ -3,15 +3,15 @@
 Semantics pinned here [spec in stage-10.md 10C-4e5]:
   * DIM A(m,n) creates (m+1)*(n+1) elements; element (i,j) sits at
     base + 4*(i*(n+1)+j), indices 0..m and 0..n.  Bounds are full
-    expressions; a negative bound is ?SYNTAX; a bound > 255 is ?OM
+    expressions; a negative bound is ?SN ERROR; a bound > 255 is ?OM
     (beyond any pool).
   * Elements are ZEROED at DIM (as in 10C-4e4).
   * A(i,j) works as rvalue and assignment target anywhere a scalar
     does.  j >= cols, i >= rows (via linear >= count), a 2-D array
     referenced with one index, a 1-D array referenced with two, a
-    negative index, or an undimensioned letter are all ?SYNTAX.
-  * Re-DIM of a live letter is ?SYNTAX; clr_vars kills descriptors.
-  * String arrays stay deferred: DIM A$(...) is ?SYNTAX.
+    negative index, or an undimensioned letter are all ?SN ERROR.
+  * Re-DIM of a live letter is ?SN ERROR; clr_vars kills descriptors.
+  * String arrays stay deferred: DIM A$(...) is ?SN ERROR.
 """
 import unittest
 
@@ -83,7 +83,7 @@ class Array2DCase(unittest.TestCase):
         enter(self.m, "A(0,3)=5")
         enter(self.m, "A(1,0)=9")
         enter(self.m, "PRINT A(0,3);A(1,0)")
-        self.assertIn(" 5  9", text(self.m))
+        self.assertIn(" 5 9", text(self.m))
 
     def test_dim2d_element_in_expression(self):
         enter(self.m, "DIM A(2,2)")
@@ -94,47 +94,47 @@ class Array2DCase(unittest.TestCase):
     def test_dim2d_row_out_of_range(self):
         enter(self.m, "DIM A(2,3)")           # rows = 3
         enter(self.m, "PRINT A(3,0)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_dim2d_col_out_of_range(self):
         enter(self.m, "DIM A(2,3)")           # cols = 4
         enter(self.m, "A(0,4)=1")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?BS ERROR", text(self.m))
 
     def test_dim2d_negative_index(self):
         enter(self.m, "DIM A(2,3)")
         enter(self.m, "PRINT A(-1,0)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_dim2d_negative_bound(self):
         enter(self.m, "DIM A(-1,2)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_2d_referenced_with_one_index(self):
         enter(self.m, "DIM A(2,3)")
         enter(self.m, "PRINT A(1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_1d_referenced_with_two_indices(self):
         enter(self.m, "DIM B(3)")
         enter(self.m, "PRINT B(1,1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_undimensioned_2d(self):
         enter(self.m, "PRINT C(1,1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_redim_is_error(self):
         enter(self.m, "DIM A(2,3)")
         enter(self.m, "DIM A(1,1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_string_array_2d(self):
         # [C 2026-12-12] string arrays are supported now
         enter(self.m, "DIM A$(2,3)")
         enter(self.m, "A$(2,3)=\"Q\"")
         enter(self.m, "PRINT A$(2,3)")
-        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SN ERROR", text(self.m))
         self.assertIn("\nQ\n", text(self.m))
 
     def test_run_mode_2d(self):
@@ -143,7 +143,7 @@ class Array2DCase(unittest.TestCase):
                      "50 NEXT J", "60 NEXT I", "70 PRINT A(2,3);A(3,0)",
                      "RUN"]:
             enter(self.m, line)
-        self.assertIn(" 23  30", text(self.m))
+        self.assertIn(" 23 30", text(self.m))
 
     def test_1d_still_works(self):
         enter(self.m, "DIM B(4)")

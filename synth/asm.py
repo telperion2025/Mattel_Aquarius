@@ -622,6 +622,9 @@ def _enc(op: str, operands: List[str], labels: Dict[str, int], pc: int,
     if op == "ldi" and n == 0:
         E(0xED, 0xA0)
         return
+    if op == "neg" and n == 0:          # [C 2026-12-13]
+        E(0xED, 0x44)
+        return
 
     raise AsmError("%s: unknown instruction %r" % (ctx, op))
 
@@ -773,5 +776,6 @@ _MNEMONIC_WORDS = {
     "and", "xor", "or", "cp", "rlc", "rrc", "rl", "rr", "sla", "sra",
     "srl", "bit", "res", "set", "ldir", "lddr", "ldi", "nop", "halt",
     "di", "ei", "daa", "cpl", "scf", "ccf", "rlca", "rrca", "rla", "rra",
+    "neg",   # [C 2026-12-13] was missing: a bare `neg' became a label
     "db", "dw", "ds", "defb", "defw", "defs", "byte", "word", "org", "equ",
 }

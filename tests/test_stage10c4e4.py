@@ -2,18 +2,18 @@
 
 Semantics pinned here [C 2026-12-04, spec in stage-10.md 4e4]:
   * DIM A(n) creates n+1 elements, indices 0..n; n < 0 is
-    ?SYNTAX; pool overflow is ?OM.
+    ?SN ERROR; pool overflow is ?OM.
   * Elements are ZEROED at DIM (ours: deterministic; MS leaves
     garbage).
   * A(i) works anywhere a scalar does: expressions, PRINT,
     assignment targets.  i is a full expression.
   * Index < 0, index > n, or an undimensioned letter is
-    ?SYNTAX (our stand-in for MS bad subscript).
-  * Re-DIM of a live letter is ?SYNTAX; clr_vars (RUN, NEW,
+    ?SN ERROR (our stand-in for MS bad subscript).
+  * Re-DIM of a live letter is ?SN ERROR; clr_vars (RUN, NEW,
     program-text change) kills arrays with the descriptors.
   * [C 2026-12-12] superseded: string arrays are supported (10C-6).
   * (was) String arrays are deferred: A$(...) and DIM A$(n) are
-    ?SYNTAX this pass.
+    ?SN ERROR this pass.
 
 [S 2026-12-04, spec before code]
 """
@@ -113,7 +113,7 @@ class ArrayCase(unittest.TestCase):
         for line in ["10 DIM A(4)", "20 FOR I=0 TO 4", "30 A(I)=I*I",
                      "40 NEXT I", "50 PRINT A(2);A(4)", "RUN"]:
             enter(self.m, line)
-        self.assertIn(" 4  16", text(self.m))
+        self.assertIn(" 4 16", text(self.m))
 
     def test_run_rerun_works(self):
         # clr_vars kills the descriptors on RUN, so the program's
@@ -131,7 +131,7 @@ class ArrayCase(unittest.TestCase):
         enter(self.m, "DIM A(3)")
         for line in ["10 PRINT 1", "RUN", "PRINT A(5)"]:
             enter(self.m, line)
-        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SN ERROR", text(self.m))
         self.assertTrue(text(self.m).endswith("PRINT A(5)\n 0\n]"))
 
     # errors
@@ -139,28 +139,28 @@ class ArrayCase(unittest.TestCase):
     def test_index_out_of_range(self):
         enter(self.m, "DIM A(5)")
         enter(self.m, "PRINT A(9)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?BS ERROR", text(self.m))
 
     def test_index_negative(self):
         enter(self.m, "DIM A(5)")
         enter(self.m, "PRINT A(-1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_undimensioned_reference(self):
         # [C 2026-12-12] MS auto-DIM: first use dimensions B(10)
         enter(self.m, "PRINT B(1)")
         self.assertIn(" 0", text(self.m))
         enter(self.m, "PRINT B(11)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?BS ERROR", text(self.m))
 
     def test_dim_negative_size(self):
         enter(self.m, "DIM C(-1)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_redim_is_syntax(self):
         enter(self.m, "DIM A(5)")
         enter(self.m, "DIM A(2)")
-        self.assertIn("?SYNTAX", text(self.m))
+        self.assertIn("?SN ERROR", text(self.m))
 
     def test_dim_pool_overflow_is_om(self):
         enter(self.m, "DIM D(500)")
@@ -172,7 +172,7 @@ class ArrayCase(unittest.TestCase):
         enter(self.m, "DIM A$(2)")
         enter(self.m, "A$(1)=\"HI\"")
         enter(self.m, "PRINT A$(1)")
-        self.assertNotIn("?SYNTAX", text(self.m))
+        self.assertNotIn("?SN ERROR", text(self.m))
         self.assertIn("\nHI\n", text(self.m))
 
     def test_string_array_separate_from_numeric(self):

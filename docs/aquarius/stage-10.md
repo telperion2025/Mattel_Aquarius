@@ -1468,8 +1468,9 @@ found the gaps below; each has a regression case in
   rest of the line was dropped; `NEXT J,I` added.
 - **PRINT**: trailing `;`/`,` keep the line open; `PRINT:` prints a
   blank line; `,` tabs to 14-column zones; juxtaposed items
-  (`"S"5`) print as with `;`; a number is followed by a space (MS).
-  STR$ is unchanged (no trailing space).
+  (`"S"5`) print as with `;`.  (A trailing space after numbers was
+  added on 2026-12-12 and removed on 2026-12-13: the S2 oracle prints
+  `PRINT "HI";5;-3` as `HI 5-3`, no trailing space.)
 - **DEF FN** copied the rest of the line as its body; it now stops at
   `:`.
 - **X=A(1)** stored into the array's slot: f_arr clobbered VARID, the
@@ -1517,8 +1518,59 @@ the mosaics.
 
 **Still open for 1.0:** program space
 (the store is $3B00-$3F60, about 1.1 KB, against about 1.7 KB for
-stock BASIC on a 4 KB machine, and no use of expansion RAM); gate 1
-(oracle round trip) and gate 2 (media tests) need the real S2 ROM.
+stock BASIC on a 4 KB machine).  Andrew's decision (2026-12-13): 1.0
+ships with the 4 KB limit; 16 KB RAM pack support is the 1.1 item.
+
+## 10C-7: oracle gates 1 and 2 [C 2026-12-13]
+
+Run locally against the real S2 ROM (decoded from the backup bundle,
+local use only, never committed; Andrew, 2026-12-13).
+
+**Gate 1, tape round trip** (`tests/test_stage10_gate1.py`): a seven
+line program typed into the real ROM and CSAVEd now CLOADs, LISTs
+identically and RUNs with the same output in ours, and the reverse.
+
+- The real ROM writes the record stream with no idle between records.
+  Our CLOAD detokenized and inserted each record with the tape still
+  running and slipped bit phase on the second record (our own CSAVE
+  hid this with `tpause`).  CLOAD now has two phases: the raw stream
+  is buffered (above PTOP, then slid to end at LOADTOP), then expanded
+  record by record from RAM.  Inserts skip `clr_vars` while LOADFL is
+  set (the table would overwrite unread records); CLOAD clears once at
+  the end.  ?OM when the store reaches the unread records; a raw body
+  over 63 bytes is still ?SN.  `tpause` stays in CSAVE (harmless, and
+  older builds need it).
+- `bk_hunt`: a sync hunt that aligns on bit cells (the real leader is
+  met mid-frame); `readbit` joins the contract labels.
+- `GOSUB 100:END` was ?SYNTAX: the target parse required the end of
+  the line.  It now also stops at `:` (RETURN continues there).
+
+**Gate 2, Tier 1 set** (`tests/test_stage10_gate2.py`): 30 short
+programs covering the Tier 1 statements and functions; the real ROM's
+output is pinned in the test (re-verified against the ROM when it is
+present), so ours is checked on every checkout.  Letter case is
+ignored (our messages are upper case).  Fixes:
+
+- **Number printing** follows the MS rule: scale to six digits,
+  round, print fixed when the leading digit's power is -2..5, else
+  `d.dddddE+xx` (`1E+06`, `1.23457E+08`, `1E-05`; `.01` but
+  `1E-03`).  It used to truncate (3.14159 printed 3.14158) and switch
+  to E form only at 1E8.
+- **E-notation literals** (`1E10`, `1.5E3`, `5E-1`, also in VAL); an
+  `E` not followed by a digit is left for a name.  The fraction and
+  exponent scale is applied as one multiply or divide by an exact
+  power of ten.
+- **Comma zones**: two per line (columns 0 and 14), as on the S2's 38
+  column line; a third item goes to the next line.
+- **Error messages** use the MS codes: `?SN ERROR` (was `?SYNTAX`),
+  `?OM ERROR`, and the new `?UL` (missing line), `?/0`, `?BS`
+  (subscript), `?RG` (RETURN without GOSUB), `?NF` (NEXT without
+  FOR), `?OD` (out of DATA), `?OV` (float overflow).
+- `synth/asm.py` had no NEG: a bare `neg` line was taken as a label
+  and assembled to nothing.  NEG (ED 44) added.
+
+Gate 4 (both images rebuild bit-identically) and gate 5 (TOSEC title
+boot, `test_stage10b2`) pass.
 
 ## Open decisions [TBD]
 
