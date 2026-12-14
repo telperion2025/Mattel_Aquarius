@@ -188,6 +188,16 @@ RDKIND  EQU $39AC               ; b  READ target: 0 numeric, 1 string
 CLRP    EQU $39AF               ; w  CLOAD buffer cursor [C 2026-12-13]
 GCJ     EQU $39AD               ; w  string GC: element index
 GCLOW   EQU 64                  ; GC when less pool than this is free
+; Memory ceilings [C 2026-12-14, 1.1 RAM pack]: STRCAP, LOADTOP and
+; TYPETOP above are the stock 4 KB values.  The live ceilings are these
+; words, set once by memcfg at BASIC entry: the stock values, or the
+; same values $4000 higher when a 16K+ RAM pack is present and the
+; monitor's stack sits at $7FE0 (the stack floors the ceilings guard
+; move up with it).  They also live in the dormant DATAST area.
+STRCAPV EQU $39B2               ; w  string pool / array ceiling
+LOADTOPV EQU $39B4              ; w  CLOAD store ceiling
+TYPETOPV EQU $39B6              ; w  typed-entry store ceiling
+GCTHRV  EQU $39B8               ; w  STRCAPV-GCLOW: GC trigger
 ; PUTC / PRSTR / NEWLINE / GETKEY EQUs are injected above this line by
 ; synth/build.py (see the contract check there).
 
@@ -195,6 +205,7 @@ GCLOW   EQU 64                  ; GC when less pool than this is free
 
 basic:
     ld (RETSP),sp
+    call memcfg             ; ceilings for the RAM present [1.1]
     ld hl,b_banner
     call PRSTR
     ld hl,PROG
@@ -217,6 +228,44 @@ b_loop:
     call rdline
     call exec_line
     jr b_loop
+
+; ---------------------------------------------------------------------------
+; memcfg: size the program store to the RAM present [C 2026-12-14, 1.1].
+; A pack is used only when the entry stack (RETSP) is in it: the
+; ceilings guard the stack floor, and the monitor raises SP to $7FE0
+; only when its own boot probe found a pack.  A non-destructive
+; write/read probe at $6000 confirms the RAM (an undecoded window
+; ignores writes and reads $FF).  32/48 KB packs get the same 16 KB
+; window: the stack, and so the store, ends at $7FFF.
+; ---------------------------------------------------------------------------
+memcfg:
+    ld de,$0000              ; stock offset
+    ld a,(RETSP+1)
+    cp $70
+    jr c,mc_set              ; stack in the base 4K: stock ceilings
+    ld hl,$6000
+    ld b,(hl)
+    ld a,b
+    cpl
+    ld (hl),a
+    cp (hl)
+    ld (hl),b                ; restore the probed byte
+    jr nz,mc_set             ; no RAM at $6000
+    ld de,$4000              ; 16K pack: ceilings move up 16 KB
+mc_set:
+    ld hl,STRCAP
+    add hl,de
+    ld (STRCAPV),hl
+    ld hl,LOADTOP
+    add hl,de
+    ld (LOADTOPV),hl
+    ld hl,TYPETOP
+    add hl,de
+    ld (TYPETOPV),hl
+    ld hl,STRCAP-GCLOW
+    add hl,de
+    ld (GCTHRV),hl
+    ret
 
 ; ---------------------------------------------------------------------------
 ; line input: echo, backspace, CR; letters uppercased; NUL-terminates
@@ -355,7 +404,7 @@ rl_end:
 exec_stmt:
 es_top:
     ld hl,(STRTOP)           ; [C 2026-12-12] pool nearly full at a
-    ld de,STRCAP-GCLOW       ; statement boundary (no string temps
+    ld de,(GCTHRV)           ; statement boundary (no string temps
     or a                     ; live): compact it
     sbc hl,de
     call nc,str_gc
@@ -580,7 +629,7 @@ dim_mk:                     ; allocate VARID's area [C 2026-12-12: a
     push de
     add hl,de               ; HL = new pool top
     push hl
-    ld de,STRCAP
+    ld de,(STRCAPV)
     ld a,h
     cp d
     jr nz,dim_h
@@ -1990,7 +2039,7 @@ spool:                  ; A = len -> HL = fresh pool block; ?OM [10C-4e]
     ld hl,(STRTOP)
     push hl              ; old top
     add hl,de            ; HL = new top
-    ld de,STRCAP
+    ld de,(STRCAPV)
     or a
     sbc hl,de            ; C = 1 while the new top stays below cap
     jp nc,b_om
@@ -6289,10 +6338,10 @@ sl_at:
     ld a,(LOADFL)
     or a
     jr z,sl_typ
-    ld de,LOADTOP
+    ld de,(LOADTOPV)
     jr sl_cmp
 sl_typ:
-    ld de,TYPETOP
+    ld de,(TYPETOPV)
 sl_cmp:
     or a
     sbc hl,de
@@ -7021,7 +7070,7 @@ cl_buf:
     ld (CLRP),hl
     call clc
     jr z,cl_bufend           ; 10 x $00: end of the file
-    ld de,LOADTOP
+    ld de,(LOADTOPV)
     or a
     sbc hl,de
     jr c,cl_buf
@@ -7038,13 +7087,14 @@ cl_bufend:
     sbc hl,de                ; HL = buffer length
     ld b,h
     ld c,l
-    ld hl,LOADTOP
+    ld hl,(LOADTOPV)
     or a
     sbc hl,bc
     push hl                  ; new buffer start
     ld hl,(CLRP)
     dec hl                   ; source end
-    ld de,LOADTOP-1          ; destination end (above the source)
+    ld de,(LOADTOPV)
+    dec de                   ; destination end (above the source)
     lddr
     pop hl
     ld (CLRP),hl             ; record read cursor

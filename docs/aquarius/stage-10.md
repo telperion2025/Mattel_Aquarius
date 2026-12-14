@@ -1519,7 +1519,8 @@ the mosaics.
 **Still open for 1.0:** program space
 (the store is $3B00-$3F60, about 1.1 KB, against about 1.7 KB for
 stock BASIC on a 4 KB machine).  Andrew's decision (2026-12-13): 1.0
-ships with the 4 KB limit; 16 KB RAM pack support is the 1.1 item.
+ships with the 4 KB limit; 16 KB RAM pack support is the 1.1 item
+(done 2026-12-14, see "1.1: 16 KB RAM pack" below).
 
 ## 10C-7: oracle gates 1 and 2 [C 2026-12-13]
 
@@ -1571,6 +1572,35 @@ ignored (our messages are upper case).  Fixes:
 
 Gate 4 (both images rebuild bit-identically) and gate 5 (TOSEC title
 boot, `test_stage10b2`) pass.
+
+## 1.1: 16 KB RAM pack [C 2026-12-14]
+
+1.0 capped BASIC at the stock 4 KB (Andrew's decision, 2026-12-13):
+the program store ran $3B00-$3F60, about 1.1 KB.  The emulator's bus
+already modelled the packs; only the BASIC bank's ceilings were fixed
+constants.
+
+- **memcfg** runs once at BASIC entry and sets four words in the
+  dormant DATAST area: STRCAPV $39B2 (string pool and array ceiling),
+  LOADTOPV $39B4 (CLOAD store and buffer ceiling), TYPETOPV $39B6
+  (typed-entry store ceiling) and GCTHRV $39B8 (STRCAPV - GCLOW, the
+  statement-boundary GC trigger).  Every former use of the STRCAP,
+  LOADTOP and TYPETOP constants reads these words instead.
+- **Stock machine:** the words hold the 1.0 values ($3F00, $3F00,
+  $3F60, $3EC0), so a bare machine behaves exactly as 1.0.
+- **16K+ pack:** every ceiling moves up $4000 ($7F00, $7F00, $7F60,
+  $7EC0): about 17.5 KB of program store, with vars and the string
+  pool above it.  The ceilings exist to keep clear of the machine
+  stack, so the pack is used only when the entry stack is in it
+  (RETSP at $7000 or above, as the monitor's pack-aware `rst_sp`
+  leaves it at $7FE0) AND a non-destructive write/read probe at
+  $6000 finds RAM.  `CALL A000 3FE0` on a pack machine therefore
+  keeps the stock ceilings.
+- **32 / 48 KB packs** get the same 16 KB window: the monitor's stack
+  is at $7FE0 for any pack, and $A000 up is the language bank.
+- Tests: `tests/test_ram_pack.py` (ceilings per configuration, probe
+  is non-destructive, DIM A(2000), a 4 KB string array, CLOAD + RUN
+  of a 2 KB program that is ?OM on a stock machine, BYE).
 
 ## Open decisions [TBD]
 

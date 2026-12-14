@@ -90,3 +90,8 @@ e335ce5085c06aa25acc873ed8774f43  decoded/roms/synth24.u2
 # two comma zones, MS error codes; merged with the tw_byte CSAVE change
 # (PR #2).  Monitor synth.u2 and chargen synth2.u5 unchanged.
 808cb202d358b2ac4a317f93a592c27f  decoded/roms/synth24.u2
+# [C 2026-12-14] 1.1: 16 KB RAM pack support.  BASIC sizes its program
+# store, string pool and CLOAD buffer to the RAM present (memcfg): with
+# a 16K+ pack the ceilings move $4000 higher.  Monitor synth.u2 and
+# chargen synth2.u5 unchanged.
+99d08b878f2d356a46a561f38cd8d772  decoded/roms/synth24.u2

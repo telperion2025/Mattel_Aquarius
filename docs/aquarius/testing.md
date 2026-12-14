@@ -72,6 +72,7 @@ path (frontend logic lives in the model, `aquarius/frontend_model.py`),
 | `test_stage10_release.py` | 10 | 1.0 BASIC fixes found by the listings (REM, names, PRINT, READ/INPUT, string GC, SOUND, errors, CHR$(11), PSET) |
 | `test_stage10_gate1.py` | 10 | Release gate 1: CSAVE on the real S2 ROM, CLOAD/LIST/RUN in ours, and the reverse (needs the decoded ROMs) |
 | `test_stage10_gate2.py` | 10 | Release gate 2: 30 Tier 1 programs against the S2 ROM's pinned output (pins re-checked against the ROM when present) |
+| `test_ram_pack.py` | 1.1 | Synthetic BASIC on a 16 KB RAM pack: ceilings per configuration, big arrays/strings, CLOAD + RUN of a program too big for stock RAM |
 
 (Stage 2's machine-level acceptance lives inside the stage-3 module;
 there is no `test_aquarius_stage2.py`.)
