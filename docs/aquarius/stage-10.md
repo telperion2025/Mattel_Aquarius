@@ -1592,10 +1592,11 @@ constants.
   $7EC0): about 17.5 KB of program store, with vars and the string
   pool above it.  The ceilings exist to keep clear of the machine
   stack, so the pack is used only when the entry stack is in it
-  (RETSP at $7000 or above, as the monitor's pack-aware `rst_sp`
+  (RETSP at $7F00 or above, as the monitor's pack-aware `rst_sp`
   leaves it at $7FE0) AND a non-destructive write/read probe at
-  $6000 finds RAM.  `CALL A000 3FE0` on a pack machine therefore
-  keeps the stock ceilings.
+  $6000 finds RAM.  `CALL A000 3FE0` or `CALL A000 7000` on a pack
+  machine therefore keeps the stock ceilings: a stack below $7F00
+  would sit under the raised ceilings (review fix, PR #4).
 - **32 / 48 KB packs** get the same 16 KB window: the monitor's stack
   is at $7FE0 for any pack, and $A000 up is the language bank.
 - Tests: `tests/test_ram_pack.py` (ceilings per configuration, probe

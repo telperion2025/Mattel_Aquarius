@@ -94,4 +94,4 @@ e335ce5085c06aa25acc873ed8774f43  decoded/roms/synth24.u2
 # store, string pool and CLOAD buffer to the RAM present (memcfg): with
 # a 16K+ pack the ceilings move $4000 higher.  Monitor synth.u2 and
 # chargen synth2.u5 unchanged.
-99d08b878f2d356a46a561f38cd8d772  decoded/roms/synth24.u2
+4c21b35fd151f58d3769426cbc0ead50  decoded/roms/synth24.u2

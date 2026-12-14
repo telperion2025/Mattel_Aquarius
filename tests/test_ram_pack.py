@@ -111,6 +111,19 @@ class Ceilings(unittest.TestCase):
         m.run(80)
         self.assertEqual(word(m, STRCAPV), 0x3F00)
 
+    def test_pack_ignored_when_stack_is_low_in_the_pack(self):
+        # CALL A000 7000: the stack is in the pack but below the raised
+        # ceilings ($7F00 up), so the store would grow into it; keep the
+        # stock ceilings
+        i = img()
+        m = AquariusMachine(i["rom"], i["chargen"], lang_rom=i["lang"],
+                            ram_pack_kb=16)
+        m.run(30)
+        for ch in "CALL A000 7000\r":
+            type_key(m, ch)
+        m.run(80)
+        self.assertEqual(word(m, STRCAPV), 0x3F00)
+
 
 class UsesThePack(unittest.TestCase):
 

@@ -233,7 +233,10 @@ b_loop:
 ; memcfg: size the program store to the RAM present [C 2026-12-14, 1.1].
 ; A pack is used only when the entry stack (RETSP) is in it: the
 ; ceilings guard the stack floor, and the monitor raises SP to $7FE0
-; only when its own boot probe found a pack.  A non-destructive
+; only when its own boot probe found a pack.  The entry stack must be
+; in the $7Fxx page: a stack set lower with CALL A000 <sp> (e.g. $7000)
+; would sit under the raised ceilings, so it keeps the stock values.
+; Stacks at $8000 and up (32/48 KB packs) are above $7F60 and safe.  A non-destructive
 ; write/read probe at $6000 confirms the RAM (an undecoded window
 ; ignores writes and reads $FF).  32/48 KB packs get the same 16 KB
 ; window: the stack, and so the store, ends at $7FFF.
@@ -241,8 +244,8 @@ b_loop:
 memcfg:
     ld de,$0000              ; stock offset
     ld a,(RETSP+1)
-    cp $70
-    jr c,mc_set              ; stack in the base 4K: stock ceilings
+    cp $7F
+    jr c,mc_set              ; stack below the pack's top page: stock
     ld hl,$6000
     ld b,(hl)
     ld a,b
