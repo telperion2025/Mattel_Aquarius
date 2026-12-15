@@ -5,12 +5,14 @@ From-scratch emulator project for the **Mattel Aquarius** home computer
 Pre-1990 Emulation Campaign; also the demo engine for Dead Silicon Season 1,
 episode 2, and a candidate Rogue port platform.
 
-**Status: 0.99 (pre-release).** The emulator itself is feature-complete
-(stages 0-8, 177 tests). Release gate (1), the Git-history media purge
-documented in `docs/aquarius/legal-cleanup.md`, was completed on
-2026-12-12. 1.0 is still held back until (2) a synthetic, freely
-licensable ROM exists so the project ships its own bootable system image
-(see `docs/aquarius/design-spec.md` for the campaign context).
+**Status: 1.0** (all release gates passed 2026-12-13); 1.1 (16 KB RAM
+pack for the synthetic BASIC, desktop app) is in progress on main.
+
+**Desktop app:** `python3 -m aquarius.app` runs the emulator as the
+packaged app does: it boots the project's own clean-room ROM (type
+`CALL A000` for BASIC) and remembers your own ROM folder if you load
+one. Builds for macOS (Apple silicon) and Linux are made by
+`.github/workflows/package.yml` on `v*` tags; see `packaging/README.md`.
 
 - Design specification: `docs/aquarius/design-spec.md`
 - Reference resource collection: `docs/aquarius/resources.md`
@@ -35,7 +37,7 @@ licensable ROM exists so the project ships its own bootable system image
   --input "50\r20\r37\r"` types a BASIC listing into the synthetic
   BASIC through the emulated keyboard and prints the screen
 - CI: `.github/workflows/tests.yml` runs the unittest suite on Python
-  3.12 and 3.13
+  3.12 and 3.13; `.github/workflows/package.yml` builds the app
 
 ROMs, cartridge dumps, and tape images are **not distributed with this
 repository**. Supply your own `aq.u2` + `aq2.u5` (and any cartridges/tapes)

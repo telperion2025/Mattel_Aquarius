@@ -5,7 +5,7 @@ and passes its full test suite (32 tests: assembler encodings, monitor
 commands, tape SAVE/LOAD against the reference codec, frontend wiring).
 The images are distributed as base64 under `synth/dist/` and decode via
 `tools/decode_resources.py` into `decoded/roms/`. Remaining before the
-1.0 release: the licence choice is still [TBD] (see `synth/LICENCE`),
+1.0 release: the licence choice (decided 2026-12-15: MIT, see `synth/LICENCE`),
 the Git-history media purge script (release gate #1,
 `tools/purge_media_history.sh`) must be run locally, and Andrew's
 manual tkinter visual pass. Originally specified 2026-11-29 [S].
@@ -68,8 +68,9 @@ original's interface, but no instruction sequence, data table, or text
 string is transcribed from it or from the ROM binary into the
 synthetic source. Candidate licences: MIT or BSD-2 for the source;
 the binary carries the same terms via a licence file and an in-image
-copyright string of our own. Exact licence choice: [TBD] (Andrew's
-decision; the pre-1990 campaign has no house licence yet).
+copyright string of our own. Exact licence choice: [C 2026-12-15]
+MIT, Andrew's decision "for the moment" (the pre-1990 campaign has no
+house licence yet).
 
 ## Deliverables
 
@@ -184,7 +185,7 @@ Per the doctrine, the real ROMs are the oracle, used **locally**:
 
 ## Open decisions [TBD]
 
-- Exact licence (MIT vs BSD-2) and the in-image identity string.
+- ~~Exact licence (MIT vs BSD-2)~~ MIT [C 2026-12-15]; the in-image identity string.
 - Whether the charset ROM is hand-authored glyph art, generated from a
   spec table, or a mix (licence-clean either way; the Mattel glyph
   bit patterns are not copied).

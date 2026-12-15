@@ -4,6 +4,7 @@ __pycache__/
 decoded/
 .pytest_cache/
 build/
+/dist/
 screenshots/
 
 # User-supplied media: never commit ROMs, cartridges, or tape images

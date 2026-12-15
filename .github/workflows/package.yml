@@ -1,0 +1,62 @@
+name: package
+
+# Builds the desktop app with PyInstaller (packaging/aquarius.spec).
+# Runs on version tags (v*) and on demand.  On a tag the archives are
+# attached to a draft GitHub release; otherwise they are workflow
+# artifacts.  Only the project's own clean-room ROM is bundled.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: linux-x86_64
+          - os: macos-latest
+            target: macos-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install Tk runtime (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y tk8.6
+      - name: Install build requirements
+        run: python -m pip install -r packaging/requirements.txt
+      - name: Unit tests for the app entry point
+        run: python -m unittest tests.test_app -v
+      - name: Build
+        run: pyinstaller --noconfirm packaging/aquarius.spec
+      - name: Self-test the frozen build (Linux)
+        if: runner.os == 'Linux'
+        run: AQUARIUS_DATA_DIR="$RUNNER_TEMP/aq" dist/Aquarius/Aquarius --self-test
+      - name: Self-test the frozen build (macOS)
+        if: runner.os == 'macOS'
+        run: AQUARIUS_DATA_DIR="$RUNNER_TEMP/aq" dist/Aquarius.app/Contents/MacOS/Aquarius --self-test
+      - name: Archive (Linux)
+        if: runner.os == 'Linux'
+        run: tar -C dist -czf "Aquarius-${{ matrix.target }}.tar.gz" Aquarius
+      - name: Archive (macOS)
+        if: runner.os == 'macOS'
+        run: ditto -c -k --keepParent dist/Aquarius.app "Aquarius-${{ matrix.target }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aquarius-${{ matrix.target }}
+          path: Aquarius-${{ matrix.target }}.*
+      - name: Attach to draft release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: Aquarius-${{ matrix.target }}.*

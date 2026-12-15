@@ -128,6 +128,16 @@ display-bearing host:
 python3 -m aquarius.frontend_tk decoded/roms
 ```
 
+[C 2026-12-15] Partial pass under Xvfb (Tk 8.6.14, Linux, the
+PyInstaller build of `aquarius/app.py` with the built-in synth24 ROM,
+keys sent with xdotool): the screen renders, typed keys reach the
+machine (`CALL A000`, `PRINT 6*7` shows 42), the File and Machine
+menus open, a RAM-pack change and File > Quit persist the settings,
+and the window holds 59-60 fps.  The run found and fixed two bugs: Tk
+rejected the base64 PPM so the screen never drew, and the frame
+scheduling held the machine to about a third of real speed.  Items
+3-8 below (real ROMs, carts, audio) still need a desktop pass.
+
 Checklist:
 
 1. Boot splash renders (black on cyan), RETURN reaches the Ok prompt.
