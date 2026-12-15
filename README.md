@@ -26,7 +26,9 @@ licensable ROM exists so the project ships its own bootable system image
   targets is documented in `docs/aquarius/basic-format.md`.  The
   bootable product is `synth24.u2` (8 KB monitor + 16 KB BASIC bank;
   frontend variant `synth24`); type `CALL A000` at the monitor prompt
-  to start BASIC.  All five Stage 10 release gates pass (2026-12-13;
+  to start BASIC.  With a 16 KB (or larger) RAM pack fitted, BASIC
+  uses it: about 17.5 KB of program store instead of 1.1 KB (1.1;
+  see the "1.1: 16 KB RAM pack" section of stage-10.md).  All five Stage 10 release gates pass (2026-12-13;
   gates 1, 2 and 5 checked against the real S2 ROM locally, with
   gate 2's oracle output pinned in `tests/test_stage10_gate2.py`).
 - Type-in listings: `python3 tools/type_in.py tests/listings/guess.bas
