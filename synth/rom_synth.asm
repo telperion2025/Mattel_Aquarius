@@ -10,7 +10,7 @@
 ; facts of the hardware, not copyrightable ROM expression.
 ;
 ; [S] 2026-11-29: original work, clean-room, distributable under the
-;     synth/ LICENCE (licence choice [TBD] MIT vs BSD-2).
+;     synth/ LICENCE (MIT, chosen 2026-12-15).
 ;
 ; RAM variable map ($3800+ variable area, below stack):
 ;   CURROW  $3880  text cursor row    (0-23)

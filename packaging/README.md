@@ -53,6 +53,11 @@ dist/Aquarius.app/Contents/MacOS/Aquarius --self-test      # macOS
 **draft** release for review.  It can also be run by hand from the
 Actions tab (artifacts only, no release).
 
+## Licence
+
+The bundled synthetic ROM is MIT-licensed (`synth/LICENCE`, shipped
+inside the app).  Mattel ROMs are never bundled.
+
 ## Known limitations
 
 - The macOS app is not signed or notarized.  The first launch needs
