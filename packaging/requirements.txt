@@ -1,0 +1,4 @@
+# Build-time requirements for the packaged app (not needed to run from
+# a checkout or for the test suite, which stay dependency-free).
+pyinstaller>=6.11,<7
+pygame>=2.6

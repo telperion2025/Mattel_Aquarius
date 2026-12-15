@@ -96,6 +96,24 @@ _CHARGEN_FILES = {"s1": "aq2.u5", "s2": "aq2.u5", "synth": "synth2.u5",
                   "synth24": "synth2.u5"}
 
 
+def detect_rom_variant(rom_dir, default: str = "s1") -> str:
+    """The ROM variant a folder holds: `default` if its files are there,
+    else real S1, then S2, then synthetic.
+
+    [C 2026-12-15] packaging: File > Load ROM directory used to keep the
+    running variant, so a user on the built-in synth24 could not load
+    their own aq.u2.  Falls back to `default` when nothing matches.
+    """
+    rom_dir = pathlib.Path(rom_dir)
+    order = ((default,) if default in ROM_VARIANTS else ()) \
+        + ("s1", "s2", "synth24", "synth")
+    for variant in order:
+        if ((rom_dir / _ROM_FILES[variant]).exists()
+                and (rom_dir / _CHARGEN_FILES[variant]).exists()):
+            return variant
+    return default
+
+
 class RomError(Exception):
     """ROM image missing or failed manifest verification."""
 

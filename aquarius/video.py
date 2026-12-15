@@ -87,23 +87,44 @@ def frame_buffer(bus) -> bytes:
     return bytes(out)
 
 
+def _pixel_row(bits: int, fg: bytes, bg: bytes) -> bytes:
+    """8 RGB pixels for one glyph row byte (MSB = leftmost pixel)."""
+    fg, bg = bytes(fg), bytes(bg)
+    return b"".join(fg if (bits >> (7 - x)) & 1 else bg for x in range(8))
+
+
+# [C 2026-12-15] packaging perf: (glyph row byte, fg, bg) -> 24 bytes.
+# At most 256 x 16 x 16 entries; output is byte-identical to the old
+# per-pixel loop (which made one frame cost ~11 ms and held the tkinter
+# window to about a third of real speed).
+_ROW_CACHE = {}
+
+
 def frame_buffer_colour(bus) -> bytes:
     """RGB framebuffer of the text layer, 40x24 cells x 8x8 pixels x 3
     bytes, row-major.  Lit pixels take the cell's foreground colour,
     unlit pixels its background colour (nibble order above, [C])."""
     cells = frame_cells(bus)
-    out = bytearray()
-    for r, row in enumerate(cells):
+    blank = b"\x00" * 8
+    out = []
+    cache = _ROW_CACHE
+    for row in cells:
+        spans = []
+        for char, colour in row:
+            fgi = cell_foreground(colour) & 0x0F
+            bgi = cell_background(colour) & 0x0F
+            glyph = bus.glyph(char & 0xFF) if bus.glyph is not None \
+                else blank
+            spans.append((glyph, fgi, bgi))
         for y in range(8):
-            for c, (char, colour) in enumerate(row):
-                fg = COLOUR_RGB[cell_foreground(colour) & 0x0F]
-                bg = COLOUR_RGB[cell_background(colour) & 0x0F]
-                glyph = bus.glyph(char & 0xFF) if bus.glyph is not None \
-                    else b"\x00" * 8
-                for x in range(8):
-                    lit = ((glyph[y] >> (7 - x)) & 1) != 0
-                    out.extend(fg if lit else bg)
-    return bytes(out)
+            for glyph, fgi, bgi in spans:
+                key = (glyph[y], fgi, bgi)
+                px = cache.get(key)
+                if px is None:
+                    px = cache[key] = _pixel_row(
+                        glyph[y], COLOUR_RGB[fgi], COLOUR_RGB[bgi])
+                out.append(px)
+    return b"".join(out)
 
 
 def frame_bytes(bus) -> bytes:

@@ -19,32 +19,39 @@ import argparse
 import base64
 import pathlib
 import sys
+import time
 
 from .frontend_model import (RAM_PACK_CHOICES, ROM_VARIANTS, AquariusApp,
-                             RomError)
+                             RomError, detect_rom_variant)
 from .machine import FRAME_HZ
 
 SCALE = 2                     # screen pixel size
 TICK_MS = max(1, round(1000 / FRAME_HZ))   # ~17 ms at 59.66 Hz
 
 
-def _ppm_b64(pixels: bytes, w: int, h: int) -> str:
-    """RGB buffer -> base64 PPM (what Tk PhotoImage eats)."""
-    header = f"P6\n{w} {h}\n255\n".encode()
-    return base64.b64encode(header + pixels).decode()
+def _ppm_bytes(pixels: bytes, w: int, h: int) -> bytes:
+    """RGB buffer -> binary PPM (what Tk 8.6 PhotoImage(data=...) eats)."""
+    return f"P6\n{w} {h}\n255\n".encode() + pixels
 
 
 class AquariusWindow:
     """Main window: screen canvas, menus, status bar, Monitor window."""
 
-    def __init__(self, app: AquariusApp) -> None:
+    def __init__(self, app: AquariusApp, builtin_rom_dir=None,
+                 on_close=None) -> None:
+        # [C 2026-12-15] packaging: the desktop app (aquarius/app.py)
+        # passes the decoded built-in ROM folder (adds File > Use
+        # built-in ROM) and a close hook that saves its settings.
         import tkinter as tk
         from tkinter import filedialog, messagebox, simpledialog
         self._tk, self._fd, self._mb, self._sd = \
             tk, filedialog, messagebox, simpledialog
         self.app = app
+        self._builtin_rom_dir = builtin_rom_dir
+        self._on_close = on_close
         self.tk = tk.Tk()
         self.tk.title("Mattel Aquarius")
+        self.tk.protocol("WM_DELETE_WINDOW", self._quit)
         self._monitor = None
         self._audio_sink = None
         self._init_audio()
@@ -52,6 +59,9 @@ class AquariusWindow:
         self._build_menu()
         self._build_status()
         self._bind_keys()
+        self._next_frame = None
+        self._last_px = None
+        self._base_img = None
         self.tk.after(TICK_MS, self._tick)
 
     def _init_audio(self) -> None:
@@ -73,12 +83,35 @@ class AquariusWindow:
     def _draw(self) -> None:
         from .video import TEXT_COLS, TEXT_ROWS
         px = self.app.frame_pixels_colour()
-        b64 = _ppm_b64(px, TEXT_COLS * 8, TEXT_ROWS * 8)
-        base = self._tk.PhotoImage(data=b64)
-        self._screen_img = base.zoom(SCALE) if SCALE != 1 else base
-        self.canvas.delete("all")
-        self.canvas.create_image(0, 0, anchor="nw",
-                                 image=self._screen_img)
+        # [C 2026-12-15] most frames leave the screen unchanged; skip them.
+        if px == self._last_px:
+            return
+        self._last_px = px
+        w, h = TEXT_COLS * 8, TEXT_ROWS * 8
+        tk = self._tk
+        if self._base_img is None:
+            # [C 2026-12-15] two long-lived images (native + zoomed) and
+            # one canvas item, refreshed in place: creating new
+            # PhotoImages each frame cost ~14 ms vs ~3.5 ms (Xvfb).
+            self._base_img = tk.PhotoImage(width=w, height=h)
+            self._screen_img = (tk.PhotoImage(width=w * SCALE,
+                                              height=h * SCALE)
+                                if SCALE != 1 else self._base_img)
+            self.canvas.create_image(0, 0, anchor="nw",
+                                     image=self._screen_img)
+        # [C 2026-12-15] found on the first display-bearing run (Tk
+        # 8.6.14 under Xvfb): Tk's PPM reader rejects base64 *strings*
+        # ("couldn't recognize image data") but accepts the raw binary
+        # PPM.  Keep the PNG path as a fallback for Tk builds that do not.
+        try:
+            self._base_img.configure(data=_ppm_bytes(px, w, h))
+        except tk.TclError:
+            from .png import rgb_png
+            self._base_img.configure(
+                data=base64.b64encode(rgb_png(w, h, px)).decode())
+        if SCALE != 1:
+            self._screen_img.tk.call(self._screen_img, "copy",
+                                     self._base_img, "-zoom", SCALE, SCALE)
 
     # ---- menu -----------------------------------------------------------------
     def _build_menu(self) -> None:
@@ -92,6 +125,9 @@ class AquariusWindow:
         # [C 2026-11-29] Stage 9: switch to the project's own clean-room
         # synthetic ROM from the same decoded ROM directory.
         fm.add_command(label="Use synthetic ROM", command=self._use_synth_rom)
+        if self._builtin_rom_dir is not None:
+            fm.add_command(label="Use built-in ROM (synth24)",
+                           command=self._use_builtin_rom)
         fm.add_command(label="Mount cartridge...", command=self._mount_cart)
         fm.add_command(label="Insert tape (.CAQ)...", command=self._insert_tape)
         fm.add_command(label="Save recording as .CAQ", command=self._save_tape)
@@ -100,7 +136,7 @@ class AquariusWindow:
         fm.add_command(label="Save snapshot...", command=self._save_snap)
         fm.add_command(label="Load snapshot...", command=self._load_snap)
         fm.add_separator()
-        fm.add_command(label="Quit", command=self.tk.destroy)
+        fm.add_command(label="Quit", command=self._quit)
 
         mm = tk.Menu(m, tearoff=0)
         m.add_cascade(label="Machine", menu=mm)
@@ -163,8 +199,12 @@ class AquariusWindow:
         d = self._fd.askdirectory(title="Directory with decoded ROMs")
         if d:
             try:
-                self.app.reconfigure_roms(d)
-                self._status.config(text="ROMs verified and loaded")
+                # [C 2026-12-15] pick the variant the folder holds, so
+                # loading real ROMs works while synth24 is running
+                variant = detect_rom_variant(d, self.app.rom_variant)
+                self.app.reconfigure_roms(d, rom_variant=variant)
+                self._status.config(
+                    text=f"ROMs verified and loaded (variant: {variant})")
             except (RomError, FileNotFoundError) as e:
                 self._mb.showerror("ROM verification failed", str(e))
 
@@ -180,6 +220,23 @@ class AquariusWindow:
                 self._status.config(text="Synthetic ROM loaded (variant: synth)")
             except (RomError, FileNotFoundError) as e:
                 self._mb.showerror("Synthetic ROM not available", str(e))
+
+    def _use_builtin_rom(self):
+        try:
+            self.app.reconfigure_roms(self._builtin_rom_dir,
+                                      rom_variant="synth24")
+            self._status.config(
+                text="Built-in ROM: type CALL A000 for BASIC")
+        except (RomError, FileNotFoundError) as e:
+            self._mb.showerror("Built-in ROM not available", str(e))
+
+    def set_status(self, text: str) -> None:
+        self._status.config(text=text)
+
+    def _quit(self):
+        if self._on_close is not None:
+            self._on_close(self.app)
+        self.tk.destroy()
 
     def _mount_cart(self):
         p = self._fd.askopenfilename(title="Cartridge image (.bin)")
@@ -259,13 +316,21 @@ class AquariusWindow:
 
     # ---- loop --------------------------------------------------------------------
     def _tick(self):
+        # [C 2026-12-15] schedule against a deadline: the old fixed
+        # after(TICK_MS) came *after* the frame's own work, so each
+        # frame cost work + 17 ms and the machine ran well below 60 Hz.
+        now = time.perf_counter()
+        if self._next_frame is None or now - self._next_frame > 0.25:
+            self._next_frame = now          # first frame, or resync after a stall
+        self._next_frame += 1.0 / FRAME_HZ
         self.app.tick(1)
         if self._audio_sink is not None and self.app.audio is not None:
             self._audio_sink.play(self.app.audio.drain())
         self._draw()
         if self._monitor is not None:
             self._update_monitor()
-        self.tk.after(TICK_MS, self._tick)
+        delay = self._next_frame - time.perf_counter()
+        self.tk.after(max(1, int(delay * 1000)), self._tick)
 
     def run(self) -> None:
         self.tk.mainloop()
