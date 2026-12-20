@@ -138,6 +138,17 @@ rejected the base64 PPM so the screen never drew, and the frame
 scheduling held the machine to about a third of real speed.  Items
 3-8 below (real ROMs, carts, audio) still need a desktop pass.
 
+[C 2026-12-20] Usability pass, checked under Xvfb (Tk 8.6, Linux,
+`python3 -m aquarius.app`, keys and clicks sent with xdotool): F2
+starts BASIC; fast typing (10 ms between keys) loses no characters;
+Ctrl+Shift+V types a pasted listing in and RUN works; F10 shows the
+PAUSED overlay; F1 opens Getting started; the File and Machine menus
+show their shortcuts; View > Zoom 2x resizes the window and
+Ctrl+Shift+Q saves it in settings.json.  The model side (key queue,
+paste, Start BASIC, copy screen, status summary) is covered headless
+by `tests/test_ui_model.py`.  macOS (Cmd shortcuts, the application
+menu's Quit) still needs a pass on a Mac.
+
 Checklist:
 
 1. Boot splash renders (black on cyan), RETURN reaches the Ok prompt.
@@ -146,14 +157,14 @@ Checklist:
    `decoded/roms/tron-deadly-discs-1982-mattel.bin`; reset; title
    renders; SPACE starts the attract screen (with Mini Expander on,
    sound-driver port traffic shows in the Monitor).
-4. Machine > Monitor window: registers, disassembly around pc, RAM
+4. Machine > Monitor (debugger) window: registers, disassembly around pc, RAM
    dump update live; pause (F10) freezes them.
 5. Turbo x50 visibly speeds the machine; RAM-pack radio and Mini
    Expander toggle rebuild the machine.
 6. File > Screenshot: a colour PNG; File > Save/Load snapshot round
    trips a typed program.
 7. Start with an empty ROM directory: the no-ROM shell banner appears;
-   File > Load ROM directory verifies and boots the real machine.
+   File > Load ROM folder verifies and boots the real machine.
 8. With `pygame` installed, load a sound-producing cart (TRON) and
    confirm AY + 1-bit speaker audio; without pygame, confirm the UI
    still runs silently.

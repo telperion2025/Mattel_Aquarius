@@ -11,6 +11,9 @@ rule: no GUI code in the tested path):
   - state snapshots: state() + RAM/packs/AY/lock, saved as JSON
   - virtual tape deck: mount a .CAQ (auto-plays into the next CLOAD),
     record a CSAVE back to .CAQ bytes
+  - typing text in for the user (paste a BASIC listing, "Start BASIC"),
+    the screen as plain text (copy) and a one-line machine summary for
+    the status bar
 
 `aquarius/frontend_tk.py` is a thin view over this model.
 """
@@ -23,10 +26,27 @@ import zlib
 
 from .caq import caq_from_recording, caq_pulses, parse_caq
 from .cassette import TapeDeck
+from .keyboard import host_key_to_scans
 from .machine import AquariusMachine
 from .video import TEXT_COLS, TEXT_ROWS, frame_buffer, frame_buffer_colour
 
 RAM_PACK_CHOICES = (0, 16, 32, 48)
+
+# [C 2026-12-20] typed-in text (paste, "Start BASIC"): each key is held
+# for TYPE_HOLD_FRAMES and released for TYPE_GAP_FRAMES; RETURN gets
+# TYPE_LINE_FRAMES more so BASIC can store the line.  The ROM debounces
+# over 4 scans, so a key must be held across several scans; these values
+# were measured against the synth24 BASIC (a whole listing still goes in
+# with 1/1/4) and carry margin for the real ROM (tests/test_ui_model.py).
+# While text is being typed the machine runs at least TYPE_TURBO frames
+# per tick so a long listing goes in quickly.
+TYPE_HOLD_FRAMES = 2
+TYPE_GAP_FRAMES = 1
+TYPE_LINE_FRAMES = 6
+TYPE_TURBO = 4
+
+ROM_NAMES = {"s1": "Aquarius ROM (S1)", "s2": "Aquarius ROM (S2)",
+             "synth": "Synthetic ROM", "synth24": "Built-in Synth ROM"}
 
 # Repository root; the default manifest lives with the repo's docs
 # (module-relative, so it resolves regardless of the ROM directory or the
@@ -144,6 +164,9 @@ class AquariusApp:
         self.turbo = 1                  # frames per tick multiplier
         self.audio_enabled = False
         self.audio = None
+        self._typing = []
+        self._type_key = None
+        self._pasting = False
         self.reset()
 
     # ---- Construction / verification -------------------------------------
@@ -188,6 +211,8 @@ class AquariusApp:
             lang_rom=self.lang_rom)
         self.deck = TapeDeck()
         self.deck.attach_recorder(self.machine)
+        self.tape_name = None
+        self.cancel_typing()
         if self.no_rom:
             self._draw_shell_banner()
         if self.audio_enabled:
@@ -220,7 +245,7 @@ class AquariusApp:
         lines = (
             "NO ROM IMAGE LOADED",
             "",
-            "Use File > Load ROM directory",
+            "Use File > Load ROM folder",
             "to load and verify the decoded",
             "ROM set (aq.u2 / aq2.u5).",
             "",
@@ -279,11 +304,189 @@ class AquariusApp:
         self.reset()
 
     def tick(self, frames: int = 1) -> int:
-        """One UI tick: `frames` frames unless paused, times `turbo`."""
+        """One UI tick: `frames` frames unless paused, times `turbo`.
+
+        While keys are going in (typed or pasted) the machine runs frame
+        by frame so each key is held and released on time; while pasted
+        text is pending it runs at least TYPE_TURBO frames per tick so a
+        long listing goes in quickly.
+        """
         if self.paused:
             return 0
-        self.machine.run(frames * self.turbo)
-        return frames * self.turbo
+        n = frames * self.turbo
+        if self._type_key is None and not self._typing:
+            self.machine.run(n)
+            return n
+        if self._pasting:
+            n = max(n, frames * TYPE_TURBO)
+        for _ in range(n):
+            self._type_step()
+            self.machine.run(1)
+        return n
+
+    # ---- Keys and typed-in text ---------------------------------------------
+    # [C 2026-12-20] the Aquarius keyboard has no rollover the ROM can use:
+    # it debounces one key over several scans, so two keys down at once,
+    # or a tap shorter than a few scans, loses characters.  Host keys
+    # therefore go through one queue with pasted text: a key pressed while
+    # the machine is idle goes straight down (and stays down as long as
+    # the host key is held, for games); a key pressed while another is
+    # still going in waits its turn, so fast typing loses nothing.
+    KEY_BUFFER = 32                 # host keys queued at most
+
+    def key_down(self, ch: str, ctrl: bool = False) -> bool:
+        """A host key went down: `ch` (with the Aquarius CTRL key if
+        `ctrl`).  Returns False for characters with no Aquarius key."""
+        if host_key_to_scans(ch) is None:
+            return False
+        if self._type_key is None and not self._typing:
+            self._press(ch, ctrl)
+            self._type_key = [(ch, ctrl), "held", TYPE_HOLD_FRAMES]
+        elif len(self._typing) < self.KEY_BUFFER:
+            self._typing.append((ch, ctrl))
+        return True
+
+    def key_up(self, ch: str) -> None:
+        """The host key for `ch` came up: let go once it has been held
+        long enough for the ROM to see it."""
+        k = self._type_key
+        if k is not None and k[1] == "held" and k[0][0] == ch:
+            k[1] = "hold"
+
+    def release_keys(self) -> None:
+        """Every host key came up (the window lost focus): no stuck keys.
+        Pasted text keeps going in."""
+        k = self._type_key
+        if k is not None and k[1] == "held":
+            k[1] = "hold"
+
+    def type_text(self, text: str) -> tuple:
+        """Queue `text` to be typed on the emulated keyboard.
+
+        Newlines become RETURN, tabs become spaces; characters with no
+        Aquarius key are left out.  Returns (queued, skipped) counts.
+        """
+        text = (text.replace("\r\n", "\n").replace("\r", "\n")
+                .replace("\t", " "))
+        queued = skipped = 0
+        for ch in text:
+            if ch == "\n":
+                ch = "\r"
+            if host_key_to_scans(ch) is None:
+                skipped += 1
+                continue
+            self._typing.append((ch, False))
+            queued += 1
+        if queued:
+            self._pasting = True
+        return queued, skipped
+
+    @property
+    def typing(self) -> bool:
+        """True while pasted (typed-in) text is still going in."""
+        return self._pasting
+
+    @property
+    def keys_pending(self) -> bool:
+        """True while any key (typed, pasted or held) is still going in."""
+        return self._type_key is not None or bool(self._typing)
+
+    @property
+    def typing_left(self) -> int:
+        return len(self._typing)
+
+    def cancel_typing(self) -> None:
+        """Drop queued text and let go of the key going in."""
+        if self._type_key is not None:
+            self._release(*self._type_key[0])
+        self._typing = []
+        self._type_key = None
+        self._pasting = False
+
+    def _press(self, ch, ctrl) -> None:
+        kb = self.machine.bus.keyboard
+        if ctrl:
+            kb.set_control(True)
+        kb.press(ch)
+
+    def _release(self, ch, ctrl) -> None:
+        kb = self.machine.bus.keyboard
+        kb.release(ch)
+        if ctrl:
+            kb.set_control(False)
+
+    def _type_step(self) -> None:
+        """Advance the key queue by one frame."""
+        key = self._type_key
+        if key is None:
+            if not self._typing:
+                self._pasting = False
+                return
+            ch, ctrl = self._typing.pop(0)
+            self._press(ch, ctrl)
+            self._type_key = [(ch, ctrl), "hold", TYPE_HOLD_FRAMES]
+            return
+        key[2] -= 1
+        if key[1] == "held":            # host key still down
+            key[2] = max(key[2], 0)
+            return
+        if key[2] > 0:
+            return
+        if key[1] == "hold":
+            self._release(*key[0])
+            ch = key[0][0]
+            gap = TYPE_GAP_FRAMES + (TYPE_LINE_FRAMES if ch == "\r" else 0)
+            self._type_key = [key[0], "gap", gap]
+        else:
+            self._type_key = None
+            if not self._typing:
+                self._pasting = False
+
+    def start_basic(self) -> bool:
+        """Type CALL A000 at the synth monitor prompt (built-in ROM only)."""
+        if self.no_rom or self.rom_variant != "synth24":
+            return False
+        self.type_text("CALL A000\n")
+        return True
+
+    # ---- Text and status ----------------------------------------------------
+    def screen_rows(self) -> list:
+        """The 40x24 text screen as 24 strings, trailing blanks removed.
+
+        Characters outside printable ASCII (block graphics) become spaces.
+        """
+        raw = self.machine.bus.screen_text()
+        text = "".join(chr(b) if 32 <= b < 127 else " " for b in raw)
+        return [text[i:i + TEXT_COLS].rstrip()
+                for i in range(0, TEXT_COLS * TEXT_ROWS, TEXT_COLS)]
+
+    def screen_as_text(self) -> str:
+        """The screen as copyable text, without trailing blank lines."""
+        return "\n".join(self.screen_rows()).strip("\n") + "\n"
+
+    def rom_name(self) -> str:
+        if self.no_rom:
+            return "No ROM"
+        return ROM_NAMES.get(self.rom_variant, self.rom_variant)
+
+    def summary(self) -> str:
+        """One line for the status bar: ROM, memory, extras, run state."""
+        parts = [self.rom_name()]
+        parts.append(f"{self.ram_pack_kb} KB RAM pack" if self.ram_pack_kb
+                     else "no RAM pack")
+        if self.mini_expander:
+            parts.append("Mini Expander")
+        if self.cart is not None:
+            parts.append("cartridge")
+        if self.tape_name is not None:
+            parts.append(f"tape {self.tape_name.strip() or '(no name)'}")
+        if self.paused:
+            parts.append("PAUSED")
+        elif self.turbo != 1:
+            parts.append(f"speed x{self.turbo}")
+        if self.typing:
+            parts.append(f"typing ({self.typing_left} left)")
+        return " \u00b7 ".join(parts)
 
     # ---- Screen / capture ---------------------------------------------------
     def frame_pixels(self) -> bytes:
@@ -360,11 +563,13 @@ class AquariusApp:
         performs (auto-play).  Returns the tape's program name."""
         name, payload = parse_caq(caq)
         self.deck.play(self.machine, caq_pulses(caq))
-        return name.decode("ascii", "replace")
+        self.tape_name = name.decode("ascii", "replace")
+        return self.tape_name
 
     def record_caq(self) -> bytes:
         """Stop-and-eject: the CSAVE recording so far, as .CAQ bytes."""
         return caq_from_recording(self.deck.recorded_pulses())
 
 
-__all__ = ["AquariusApp", "RomError", "verify_md5", "RAM_PACK_CHOICES"]
+__all__ = ["AquariusApp", "RomError", "verify_md5", "RAM_PACK_CHOICES",
+           "ROM_NAMES"]

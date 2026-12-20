@@ -8,7 +8,7 @@ desktop entry point.  It differs from the developer entry point
   RAM pack, so a fresh install reaches the monitor prompt with nothing
   to configure.  Type `CALL A000` for BASIC.
 - Mattel ROMs, cartridges and tapes are **never bundled**.  Use
-  File > Load ROM directory to point it at your own `aq.u2` + `aq2.u5`
+  File > Load ROM folder to point it at your own `aq.u2` + `aq2.u5`
   (or `aq_s2.u2`); the folder's variant is detected automatically and
   File > Use built-in ROM switches back.
 - Your ROM folder, RAM pack and Mini Expander choices are remembered
