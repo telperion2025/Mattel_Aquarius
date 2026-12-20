@@ -11,7 +11,7 @@ the user-supplied S1 ROM.  This module is what the packaged app (and
     the only binary the project distributes; it is shipped as
     synth/dist/*.b64 and decoded into the per-user data folder.
   - It never ships or looks for Mattel ROMs on its own.  A user who
-    loads their own ROM directory (File > Load ROM directory) has that
+    loads their own ROM directory (File > Load ROM folder) has that
     choice remembered in a per-user settings file, together with the
     RAM pack and Mini Expander settings.
   - `--self-test` boots the built-in ROM headless, enters BASIC and
@@ -34,6 +34,8 @@ SETTINGS_FILE = "settings.json"
 BUILTIN_DIR = "builtin-rom"
 BUILTIN_VARIANT = "synth24"
 DEFAULT_RAM_PACK_KB = 16
+DEFAULT_SCALE = 3
+SCALE_CHOICES = (1, 2, 3, 4)
 
 # The clean-room images decoded into the built-in ROM folder.
 _BUILTIN_FILES = ("synth24.u2", "synth2.u5", "synth.u2")
@@ -96,7 +98,8 @@ def load_settings(data: pathlib.Path = None) -> dict:
     """The saved settings, or defaults; a damaged file is ignored."""
     from .frontend_model import RAM_PACK_CHOICES, ROM_VARIANTS
     settings = {"rom_dir": None, "rom_variant": BUILTIN_VARIANT,
-                "ram_pack_kb": DEFAULT_RAM_PACK_KB, "mini_expander": False}
+                "ram_pack_kb": DEFAULT_RAM_PACK_KB, "mini_expander": False,
+                "scale": DEFAULT_SCALE}
     data = data_dir() if data is None else pathlib.Path(data)
     try:
         saved = json.loads((data / SETTINGS_FILE).read_text())
@@ -112,11 +115,17 @@ def load_settings(data: pathlib.Path = None) -> dict:
         settings["ram_pack_kb"] = saved["ram_pack_kb"]
     if isinstance(saved.get("mini_expander"), bool):
         settings["mini_expander"] = saved["mini_expander"]
+    if saved.get("scale") in SCALE_CHOICES:
+        settings["scale"] = saved["scale"]
     return settings
 
 
-def settings_from_app(app, builtin: pathlib.Path) -> dict:
-    """What to remember from a running app (the built-in ROM is implicit)."""
+def settings_from_app(app, builtin: pathlib.Path,
+                      scale: int = DEFAULT_SCALE) -> dict:
+    """What to remember from a running app (the built-in ROM is implicit).
+
+    `scale` is the window zoom, which lives in the window, not the app.
+    """
     rom_dir = None
     if not app.no_rom and app.rom_dir is not None:
         d = pathlib.Path(app.rom_dir).resolve()
@@ -125,7 +134,8 @@ def settings_from_app(app, builtin: pathlib.Path) -> dict:
     variant = app.rom_variant if rom_dir else BUILTIN_VARIANT
     return {"rom_dir": rom_dir, "rom_variant": variant,
             "ram_pack_kb": app.ram_pack_kb,
-            "mini_expander": bool(app.mini_expander)}
+            "mini_expander": bool(app.mini_expander),
+            "scale": scale if scale in SCALE_CHOICES else DEFAULT_SCALE}
 
 
 def save_settings(settings: dict, data: pathlib.Path = None) -> None:
@@ -155,7 +165,7 @@ def build_app(settings: dict, builtin: pathlib.Path):
         except (RomError, OSError, ValueError) as e:
             note = f"Saved ROM folder unusable ({e}); using built-in ROM"
     else:
-        note = "Built-in ROM: type CALL A000 for BASIC"
+        note = "Built-in ROM: press F2 (or type CALL A000) for BASIC"
     try:
         return AquariusApp.from_directory(
             builtin, rom_variant=BUILTIN_VARIANT, **common), note
@@ -217,17 +227,19 @@ def main(argv=None) -> int:
             (data_dir() / SETTINGS_FILE).unlink()
         except FileNotFoundError:
             pass
-    app, note = build_app(load_settings(), builtin)
+    settings = load_settings()
+    app, note = build_app(settings, builtin)
 
     from .frontend_tk import AquariusWindow
 
-    def on_close(a):
+    def on_close(a, scale=DEFAULT_SCALE):
         try:
-            save_settings(settings_from_app(a, builtin))
+            save_settings(settings_from_app(a, builtin, scale))
         except OSError as e:
             print(f"warning: settings not saved: {e}", file=sys.stderr)
 
-    win = AquariusWindow(app, builtin_rom_dir=builtin, on_close=on_close)
+    win = AquariusWindow(app, builtin_rom_dir=builtin, on_close=on_close,
+                         scale=settings["scale"])
     win.set_status(note)
     win.run()
     return 0

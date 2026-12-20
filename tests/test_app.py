@@ -61,11 +61,12 @@ class TestSettings(AppTestCase):
     def test_defaults_without_file(self):
         s = appmod.load_settings(self.data)
         self.assertEqual(s, {"rom_dir": None, "rom_variant": "synth24",
-                             "ram_pack_kb": 16, "mini_expander": False})
+                             "ram_pack_kb": 16, "mini_expander": False,
+                             "scale": 3})
 
     def test_round_trip(self):
         s = {"rom_dir": "/somewhere", "rom_variant": "s2",
-             "ram_pack_kb": 32, "mini_expander": True}
+             "ram_pack_kb": 32, "mini_expander": True, "scale": 4}
         appmod.save_settings(s, self.data)
         self.assertEqual(appmod.load_settings(self.data), s)
 
@@ -77,10 +78,11 @@ class TestSettings(AppTestCase):
     def test_bad_values_fall_back(self):
         (self.data / "settings.json").write_text(json.dumps(
             {"rom_dir": 5, "rom_variant": "zz", "ram_pack_kb": 7,
-             "mini_expander": "yes"}))
+             "mini_expander": "yes", "scale": 9}))
         self.assertEqual(appmod.load_settings(self.data),
                          {"rom_dir": None, "rom_variant": "synth24",
-                          "ram_pack_kb": 16, "mini_expander": False})
+                          "ram_pack_kb": 16, "mini_expander": False,
+                          "scale": 3})
 
     def test_builtin_rom_is_not_remembered_as_user_folder(self):
         app, _ = appmod.build_app(appmod.load_settings(self.data),
@@ -90,6 +92,15 @@ class TestSettings(AppTestCase):
         self.assertIsNone(s["rom_dir"])
         self.assertEqual(s["rom_variant"], "synth24")
         self.assertEqual(s["ram_pack_kb"], 48)
+
+    def test_window_scale_is_remembered(self):
+        app, _ = appmod.build_app(appmod.load_settings(self.data),
+                                  self.builtin)
+        s = appmod.settings_from_app(app, self.builtin, scale=1)
+        appmod.save_settings(s, self.data)
+        self.assertEqual(appmod.load_settings(self.data)["scale"], 1)
+        self.assertEqual(
+            appmod.settings_from_app(app, self.builtin, scale=7)["scale"], 3)
 
     def test_user_folder_is_remembered(self):
         user = self.data / "mine"

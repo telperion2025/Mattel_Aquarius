@@ -57,7 +57,7 @@ class TestNoRomShell(unittest.TestCase):
         app = AquariusApp(None, None, no_rom=True)
         screen = self._screen(app)
         self.assertIn("NO ROM IMAGE LOADED", screen)
-        self.assertIn("Load ROM directory", screen)
+        self.assertIn("Load ROM folder", screen)
         # banner keeps the machine's default look: black on cyan
         colour = bytes(app.machine.bus.colour_ram())
         self.assertGreater(colour.count(0x06), 900)

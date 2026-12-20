@@ -55,7 +55,12 @@ usual media directories and `*.caq`.
 
 - **tkinter** is the primary frontend: ROM verification, no-ROM shell,
   RAM-pack sizes, Mini Expander, cartridge mount, `.CAQ` tape deck,
-  snapshots, screenshots, pause/turbo and a disassembly monitor.
+  snapshots, screenshots, pause/turbo and a disassembly monitor.  For
+  everyday use: Help > Getting started (F1), Machine > Start BASIC
+  (F2), Edit > Paste text to type a BASIC listing in, Edit > Copy
+  screen text, View > Zoom (remembered by the app), shortcuts shown in
+  the menus, and a status bar that always shows the ROM, memory and
+  speed.  Fast typing is queued, so no keys are lost.
 - **pygame** is the secondary frontend: colour display, audio and a
   headless-testable loop.
 - **Audio is optional.** Both frontends try `pygame.mixer`; if pygame is
