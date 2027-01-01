@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """PyInstaller entry script for the packaged Aquarius app.
 
 Kept outside the package so PyInstaller freezes `aquarius` as a normal

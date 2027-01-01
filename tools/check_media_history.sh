@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 # check_media_history.sh - verify a Mattel_Aquarius clone contains no bundled
 # media anywhere in its Git history.
 #

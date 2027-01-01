@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4e4 acceptance tests: numeric 1-D arrays.
 
 Semantics pinned here [C 2026-12-04, spec in stage-10.md 4e4]:

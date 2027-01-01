@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Frontend model for the Aquarius (design-spec §8).
 
 GUI-independent harness that carries every behaviour the tkinter

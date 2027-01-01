@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Aquarius .CAQ tape-image container.
 
 [C] 2026-11-29: format pinned empirically against a real preserved dump

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius keyboard: 8x6 scan matrix + host-key mapping (Stage 1/2).
 
 The Aquarius keyboard is a 48-key rubber chiclet, 6 rows x 8 columns matrix

@@ -75,3 +75,7 @@ from-scratch cores, no third-party source in the emulator code.
 > from all branches' Git history and force-pushed. Clones made before
 > that date must be deleted and re-cloned, not pulled; see
 > `docs/aquarius/legal-cleanup.md`.
+
+## Licence
+
+Copyright (c) 2026 Andrew Christison, under the MIT licence: see [LICENSE](LICENSE). The material in `resources/tech/` is by others, who are credited in [CREDITS.md](resources/tech/CREDITS.md).

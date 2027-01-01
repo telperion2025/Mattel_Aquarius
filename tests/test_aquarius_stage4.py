@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 4 tests: cartridge boot through the real ROM software lock.
 
 Run:  python -m unittest tests.test_aquarius_stage4 -v

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """From-scratch AY-3-8910 sound core (Mini Expander PSG).
 
 [C] 2026-11-29: this file REPLACED the Stage 3 placeholder stub whose

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 # purge_media_history.sh - execute the Git-history media purge documented in
 # docs/aquarius/legal-cleanup.md for telperion2025/Mattel_Aquarius.
 #

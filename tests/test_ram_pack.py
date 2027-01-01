@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """1.1: the synthetic BASIC uses a 16 KB RAM pack.
 
 1.0 shipped with the program store, string pool and CLOAD buffer capped

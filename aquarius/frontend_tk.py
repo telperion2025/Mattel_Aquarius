@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """tkinter frontend for the Mattel Aquarius (design-spec §8, primary).
 
 A thin view over aquarius/frontend_model.py: every behaviour lives in

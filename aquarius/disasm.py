@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Compact Z80 disassembler for the Monitor window (design-spec §8).
 
 [S] Subset disassembler: covers the byte-oriented opcode set the

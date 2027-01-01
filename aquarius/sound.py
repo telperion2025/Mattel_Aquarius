@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Host audio for the Mattel Aquarius (1-bit speaker + AY-3-8910).
 
 The audio path is deliberately split in two:

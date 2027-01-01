@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 5 tests: the real AY-3-8910 core + Mini Expander port decode.
 
 Run:  python -m unittest tests.test_aquarius_stage5 -v

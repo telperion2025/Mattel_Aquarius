@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10A tests: the Aquarius BASIC token table and format tooling.
 
 The fixture below was captured 2026-11-29 [C] by typing probe lines

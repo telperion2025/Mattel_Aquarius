@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Deterministic build of the synthetic Aquarius ROM images (Stage 9).
 
 Builds from synth/rom_synth.asm and synth/basic.asm (via synth.asm)

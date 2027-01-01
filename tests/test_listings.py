@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Release gate 3: three period-style listings type in and RUN correctly.
 
 Stage 10 acceptance gate 3 (docs/aquarius/stage-10.md, amended

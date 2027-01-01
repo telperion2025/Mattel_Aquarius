@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4c acceptance tests: GOSUB/RETURN, END, STOP, CLEAR,
 POKE/PEEK, plus the bank compaction pass (RLEN/RSTR keyword tables,
 length-based kw matcher, f_num digit loop) that made room for them.

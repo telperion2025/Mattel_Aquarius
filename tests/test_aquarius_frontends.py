@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Headless frontend-loop tests (no display or audio device required)."""
 
 import pathlib

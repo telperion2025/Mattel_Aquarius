@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """I/O port decode for the Mattel Aquarius (Stage 1).
 
 Port map (docs/aquarius/design-spec.md §2, I/O port map [C]):

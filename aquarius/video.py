@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius video: memory-mapped 40x24 text layer + renderer.
 
 (Corrected 2026-11-29: an earlier draft of the hand-off brief wrongly claimed a

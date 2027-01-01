@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Run a user-supplied ZEXALL/ZEXDOC CP/M binary against the Z80 core.
 
     python3 tools/run_zex.py path/to/zexall.com [--max-steps N]

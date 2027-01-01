@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4d acceptance tests: INPUT, READ/DATA/RESTORE, plus the
 factoring pass (parse_var, curch, fsto, gt_target, gt_line) that paid
 for them.

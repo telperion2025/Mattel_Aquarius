@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4e acceptance tests: the string core.
 
 Semantics pinned here [C 2026-12-01]:

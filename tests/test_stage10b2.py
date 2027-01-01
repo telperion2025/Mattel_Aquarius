@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10B-2 tests: monitor BLOAD/CALL and an ML title from the synth ROM.
 
 Stage 10B gate 5 (docs/aquarius/stage-10.md): at least one TOSEC ML

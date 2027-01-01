@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Tests for the minimal CP/M harness used by the ZEXALL/ZEXDOC runner."""
 
 import io

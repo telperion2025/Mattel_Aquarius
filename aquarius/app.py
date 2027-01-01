@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Desktop-app entry point for the Aquarius emulator (packaging, 1.1).
 
 `python -m aquarius.frontend_tk` is the developer entry point: it reads

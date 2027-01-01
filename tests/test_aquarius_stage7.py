@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 7 tests: colour RAM semantics (TBD #2 closed), block graphics,
 and the master-clock reconciliation against MAME.
 

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius CPU layer: thin binding to the shared Z80 campaign core.
 
 The Z80 core is the shared campaign asset, originally transplanted from

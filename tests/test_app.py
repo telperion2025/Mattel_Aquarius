@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Packaging tests: the desktop-app entry point (aquarius/app.py).
 
 Run:  python -m unittest tests.test_app -v

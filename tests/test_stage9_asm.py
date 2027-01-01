@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 9 tests: the from-scratch Z80 assembler (synth/asm.py).
 
 House conventions: stdlib-only, deterministic builds, spec before code
