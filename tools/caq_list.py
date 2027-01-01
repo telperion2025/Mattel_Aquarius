@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """List (detokenize) a BASIC program from an Aquarius .caq tape image.
 
     python3 tools/caq_list.py PATH [PATH ...]

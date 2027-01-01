@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Aquarius BASIC tokenized program format: token table, detokenizer,
 tokenizer (Stage 10A).
 

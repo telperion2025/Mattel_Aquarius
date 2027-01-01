@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Two-pass Z80 assembler for the synthetic Aquarius ROM (Stage 9).
 
 [S] 2026-11-29: original work, written from scratch for this project

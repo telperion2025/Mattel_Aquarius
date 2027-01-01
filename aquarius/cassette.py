@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Aquarius cassette: ROM-derived tone codec + tape deck (Stage 3).
 
 Everything below is transcribed from the S1 BASIC ROM disassembly

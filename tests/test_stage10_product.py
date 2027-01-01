@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10 tests: the 24 KB synthetic product (monitor + language bank).
 
 Product split (Andrew's decision, 2026-11-29): the 8 KB monitor product

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Verify user-supplied Aquarius media against docs/aquarius/manifest.md5.
 
 The repository does not distribute ROMs, cartridge dumps, or tape images.

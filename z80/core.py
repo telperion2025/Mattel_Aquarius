@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Shared Z80 CPU core (campaign asset).
 
 Originally transplanted from the Jupiter Ace / TRS-80 Model III Stage 0 core

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """1.0 release fixes to the synthetic BASIC, found by typing in listings.
 
 [C 2026-12-12] Each case is a bug or gap the period-style listings

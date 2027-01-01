@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Minimal from-scratch PNG encoder (no external dependencies).
 
 Greyscale 8-bit and RGB 8-bit, no interlace — enough for emulator

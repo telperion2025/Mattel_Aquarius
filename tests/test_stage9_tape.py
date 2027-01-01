@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 9 tests: synthetic ROM tape SAVE/LOAD against the reference codec.
 
 Covers the three documented guarantees (docs/aquarius/stage-9.md):

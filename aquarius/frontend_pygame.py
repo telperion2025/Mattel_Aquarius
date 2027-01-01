@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Pygame frontend for the Mattel Aquarius emulator (secondary).
 
 Lazy-import pygame; the same loop can run with a `StubDisplay` for headless

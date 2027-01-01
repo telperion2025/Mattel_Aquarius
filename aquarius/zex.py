@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Minimal CP/M harness for user-supplied ZEXALL/ZEXDOC binaries.
 
 ZEXALL and ZEXDOC are CP/M-80 .com programs.  They exercise the CPU and

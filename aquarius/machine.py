@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius machine: CPU + bus + clock scheduler (Stage 1).
 
 Ties the shared Z80 core to the Aquarius bus with a T-state scheduler.

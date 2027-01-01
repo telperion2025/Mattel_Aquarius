@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 9 tests: the synthetic ROM monitor (boot, banner, commands).
 
 Builds the ROM from source via synth.build (no media required) and

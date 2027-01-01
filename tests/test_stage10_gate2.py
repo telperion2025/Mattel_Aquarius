@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10 release gate 2: the Tier 1 set against the real S2 ROM.
 
 [C 2026-12-13] Each case is a short program typed through the emulated

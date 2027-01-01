@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 9 tests: frontend wiring for the synthetic ROM variant.
 
 Checks the "synth" ROM variant plumbing (AquariusApp.from_directory /

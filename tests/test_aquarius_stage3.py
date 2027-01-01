@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 3 tests: cassette codec + CSAVE/CLOAD through the real ROM.
 
 Run:  python -m unittest tests.test_aquarius_stage3 -v

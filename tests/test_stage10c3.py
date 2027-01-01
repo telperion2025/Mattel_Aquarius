@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-3 tests: token-format CSAVE / CLOAD, ?OM.
 
 The 16 KB product's language bank writes tokenized program records to

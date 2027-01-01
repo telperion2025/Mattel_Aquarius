@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-2 tests: program store, line editor, control flow.
 
 The 16 KB product's language bank ($A000, entered with the monitor's

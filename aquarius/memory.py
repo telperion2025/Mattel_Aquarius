@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius memory controller (Stage 1).
 
 Implements the Stage 1 memory map per docs/aquarius/design-spec.md §2 and

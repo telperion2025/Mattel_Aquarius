@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4a tests: the MBF float core behind the evaluator.
 
 The language bank's expression evaluator, PRINT, assignment, FOR/NEXT

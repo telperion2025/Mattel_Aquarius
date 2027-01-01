@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 1 tests: Aquarius memory map, text layer, boot acceptance.
 
 Run:  python -m unittest discover -s tests -v

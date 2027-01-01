@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4e3 acceptance tests: string functions.
 
 Semantics pinned here [C 2026-12-04, spec in stage-10.md 4e3]:

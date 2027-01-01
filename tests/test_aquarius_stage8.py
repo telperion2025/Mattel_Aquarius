@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 8 tests: the documented no-ROM shell (design-spec §8 TBD #4).
 
 Run:  python -m unittest tests.test_aquarius_stage8 -v

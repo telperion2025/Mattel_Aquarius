@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Headless runner: boot a user-supplied Aquarius ROM image and dump state/screen.
 
 ROM policy: no ROMs are distributed with this repository. Supply `aq.u2` and

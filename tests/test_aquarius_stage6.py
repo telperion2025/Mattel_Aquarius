@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 6 tests: frontend model, .CAQ container, PNG capture,
 disassembler, snapshots — all headless (no Tk in the test path).
 

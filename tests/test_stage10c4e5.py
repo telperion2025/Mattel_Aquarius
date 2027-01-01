@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4e5 acceptance tests: numeric 2-D arrays.
 
 Semantics pinned here [spec in stage-10.md 10C-4e5]:

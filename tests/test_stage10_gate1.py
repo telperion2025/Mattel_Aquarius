@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10 release gate 1: tape round trip against the real S2 ROM.
 
 [C 2026-12-13] Oracle doctrine: the real Mattel S2 BASIC is the

@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10C-4b tests: INT/ABS/SGN/RND/SQR/^/AND/OR/NOT.
 
 The language bank's expression grammar now has MS precedence layers

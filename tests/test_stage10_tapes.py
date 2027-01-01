@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Stage 10B-1 tests: the TOSEC two-tape game format, empirically pinned.
 
 Media-dependent (all tests skip when the locally supplied TOSEC corpus

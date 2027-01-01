@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Type a BASIC listing into the synthetic BASIC through the emulated keyboard.
 
 Release gate 3 (Stage 10, "book listings") harness.  The listing is

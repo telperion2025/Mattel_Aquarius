@@ -1,3 +1,4 @@
+# Copyright (c) 2026 Andrew Christison. MIT licence, see LICENSE.
 """Mattel Aquarius emulator core (Python-first, from-scratch).
 
 From-scratch software emulator of the Mattel Aquarius home computer
